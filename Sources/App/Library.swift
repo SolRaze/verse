@@ -119,6 +119,10 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     /// organization, subfolders are the playlists.
     var folders: [String] = []
 
+    /// Media file's name without extension, stored on import: a loose `.lrc` is matched on it
+    /// without resolving the bookmark. Nil for streams and libraries saved before this field.
+    var basename: String?
+
     /// When it entered the library — powers "Date Added" sorting. Optional so libraries saved
     /// before this field decode cleanly (nil sorts oldest).
     var dateAdded: Date?
@@ -1076,6 +1080,7 @@ final class LibraryStore {
             source: .file(bookmark: bookmark),
             isVideo: Self.videoExtensions.contains(url.pathExtension.lowercased()),
             folders: folders, dateAdded: Date())
+        item.basename = base
 
         // Same file as before (re-import): keep its identity and history; in-app edits beat
         // the filename re-parse.

@@ -346,14 +346,18 @@ final class StudioModel {
         // Length is the video track's, not the asset's: longer audio would leave a gap.
         let asset = AVURLAsset(url: file)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-              let length = try? await track.load(.timeRange).duration.seconds, length.isFinite,
-              length >= StudioTimeline.minClip
+              let range = try? await track.load(.timeRange),
+              range.duration.seconds.isFinite, range.duration.seconds >= StudioTimeline.minClip
         else {
             problem = "That file has no video the studio can use."
             return
         }
+        // A video track can begin after zero in its file. Cutting from 0 would lay an empty
+        // lead-in on the timeline and lose the same length off the tail.
+        let length = range.duration.seconds
+        let start = range.start.seconds.isFinite ? max(0, range.start.seconds) : 0
         let at = min(playhead, total)
-        let clip = StudioClip(file: file.lastPathComponent, sourceStart: 0, duration: length,
+        let clip = StudioClip(file: file.lastPathComponent, sourceStart: start, duration: length,
                               sourceDuration: length, fadeIn: fadeIn && at > 0)
         commit(StudioTimeline.insert(clip, into: clips, at: at, limit: project.songDuration))
     }

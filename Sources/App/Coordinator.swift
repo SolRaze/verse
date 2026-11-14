@@ -317,11 +317,14 @@ final class Coordinator {
             }
             var basenames: [UUID: String] = [:]
             for item in library.items {
-                basenames[item.id] = library.resolveURL(item)?.deletingPathExtension().lastPathComponent
+                basenames[item.id] = item.basename
+                    ?? library.resolveURL(item)?.deletingPathExtension().lastPathComponent
             }
             guard let target = Self.lyricsTarget(stem: stem, in: library.items, basenames: basenames)
             else {
-                lastError = "No track matches \(url.lastPathComponent). Open the song's lyrics finder and paste them there."
+                // The text is kept, not dropped (SPEC §3): the lyrics finder has a paste field.
+                UIPasteboard.general.string = raw
+                lastError = "No track matches \(url.lastPathComponent). Its text is copied: open the song's lyrics finder and paste it there."
                 return
             }
             attachChosenLyrics(raw, to: target)
@@ -348,9 +351,12 @@ final class Coordinator {
 
     /// Lyrics the user chose for `item`: saved, and shown at once when it is the track playing.
     /// Matched on the queue's item id; streams have no resume key to match on.
+    /// Not while a start is in flight: `nowPlayingItem` is already the next track then and
+    /// `player.current` still the one before it. That load's `resolveExtras` reads the saved
+    /// pick from the cache once the track is in.
     func attachChosenLyrics(_ raw: String, to item: LibraryItem) {
         library.attachLyrics(raw, to: item)
-        guard nowPlayingItem?.id == item.id, let url = player.current?.url else { return }
+        guard !busy, nowPlayingItem?.id == item.id, let url = player.current?.url else { return }
         player.attach(lyrics: LRCParser.parse(raw), artwork: nil, forURL: url)
     }
 

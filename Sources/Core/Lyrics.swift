@@ -316,8 +316,9 @@ struct LRCLibClient {
 /// Network sources that carry per-word timing, which LRCLIB does not. Each returns enhanced LRC
 /// text (`[mm:ss.xx]<mm:ss.xx>word ...`), the one format the cache and `LRCParser` hold.
 enum WordLyricsClient {
-    /// `miss`: the source answered and has no word timing. `failed`: no usable answer
-    /// (offline, timeout, 429, 5xx, unreadable body), worth a retry on a later play.
+    /// `miss`: the source answered and has no word timing, or answered 200 with a body that
+    /// is not its JSON. `failed`: no usable answer (offline, timeout, 429, 5xx), worth a retry
+    /// on a later play.
     enum Outcome: Equatable { case found(String), miss, failed }
 
     private struct Failed: Error {}
@@ -374,7 +375,8 @@ enum WordLyricsClient {
         s.queryItems = [URLQueryItem(name: "s", value: "\(artist) \(track)"),
                         URLQueryItem(name: "type", value: "1"),
                         URLQueryItem(name: "limit", value: "5")]
-        guard let search = try? await get(s.url!, as: Search.self) else { return .failed }
+        let search: Search
+        do { search = try await get(s.url!, as: Search.self) } catch { return error is Failed ? .failed : .miss }
         guard let songs = search.result?.songs, !songs.isEmpty else { return .miss }
         let pick: Search.Song?
         if let want = duration {
@@ -386,15 +388,20 @@ enum WordLyricsClient {
         var l = URLComponents(string: "https://music.163.com/api/song/lyric/v1")!
         l.queryItems = [("id", String(id)), ("lv", "1"), ("yv", "1"), ("tv", "0"), ("rv", "0"),
                         ("kv", "0")].map { name, value in URLQueryItem(name: name, value: value) }
-        guard let lyric = try? await get(l.url!, as: Lyric.self) else { return .failed }
+        let lyric: Lyric
+        do { lyric = try await get(l.url!, as: Lyric.self) } catch { return error is Failed ? .failed : .miss }
         return lyric.yrc?.lyric.flatMap(enhancedLRC(fromYRC:)).map(Outcome.found) ?? .miss
     }
 
+    /// Throws `Failed` when nothing usable came back, and a decoding error when a 200 carried
+    /// something other than the expected JSON. The second is an answer, not an outage: a
+    /// network filter serves an HTML page with status 200 for a blocked host on every request,
+    /// so calling it a failure would retry on every play.
     private static func get<T: Decodable>(_ url: URL, as: T.Type) async throws -> T {
         var r = URLRequest(url: url)
         r.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        let (data, resp) = try await session.data(for: r)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw Failed() }
+        guard let (data, resp) = try? await session.data(for: r),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { throw Failed() }
         return try JSONDecoder().decode(T.self, from: data)
     }
 

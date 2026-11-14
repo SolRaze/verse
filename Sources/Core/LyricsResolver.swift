@@ -75,6 +75,8 @@ enum LyricsResolver {
     }
 
     /// Stops `upgradeWords` touching this track again: a miss, or lyrics the user chose.
+    /// The marker sits in Caches, so Clear Caches drops it with the cached text; a word-timed
+    /// copy of the same cut may then take the cache again. The sidecar keeps the user's text.
     static func markNoWords(cacheKey: String) {
         try? Data().write(to: cacheDir.appendingPathComponent(cacheKey + ".noword"))
     }
