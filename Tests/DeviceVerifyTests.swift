@@ -333,6 +333,19 @@ final class DeviceVerifyTests: XCTestCase {
 
     // MARK: Playlist fetchers (live scrapes — these break when the sites change)
 
+    func testVideoLinksAreNotChannels() {
+        func video(_ s: String) -> Bool { PlaylistFetcher.isYouTubeVideo(URL(string: s)!) }
+        for s in ["https://www.youtube.com/watch?v=jNQXAC9IVRw", "https://youtu.be/jNQXAC9IVRw?si=x",
+                  "https://m.youtube.com/shorts/jNQXAC9IVRw", "https://www.youtube.com/live/jNQXAC9IVRw"] {
+            XCTAssertTrue(video(s), s)
+        }
+        for s in ["https://www.youtube.com/@jawed", "https://www.youtube.com/@jawed/live",
+                  "https://www.youtube.com/watchmojo", "https://www.youtube.com/watch?v=a&list=PLx",
+                  "https://youtu.be/a?list=PLx", "https://open.spotify.com/playlist/x"] {
+            XCTAssertFalse(video(s), s)
+        }
+    }
+
     func testYouTubePlaylistFetch() async throws {
         // "Pop Hits" — public, huge, years old.
         let pl = try await PlaylistFetcher.fetch(

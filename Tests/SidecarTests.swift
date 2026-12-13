@@ -45,6 +45,9 @@ final class SidecarTests: XCTestCase {
         XCTAssertEqual(first.playCount, 5)            // play history restored (rebuild path)
 
         store.recordPlay(first)
+        store.edit(first.id) { $0.liked.toggle() }    // `first` is stale here, like a queue copy
+        XCTAssertEqual(store.items.first { $0.id == first.id }?.liked, false)
+        XCTAssertEqual(store.items.first { $0.id == first.id }?.playCount, 6)
         store.add(pickedURLs: [root])                 // re-import the same tree
         let again = try XCTUnwrap(store.items.first { $0.folders == [rootName] })
         XCTAssertEqual(again.id, first.id)            // identity survived
@@ -80,5 +83,25 @@ final class SidecarTests: XCTestCase {
         let json = #"{"title":"T","artist":"A"}"#
         let tags = try JSONDecoder().decode(SidecarTags.self, from: Data(json.utf8))
         XCTAssertNil(tags.frozenFields)
+    }
+}
+
+/// A moved file re-imports under its old id when its sidecar matches exactly one missing item.
+@MainActor
+final class MovedMatchTests: XCTestCase {
+    func testMatchesOnlyUnambiguous() {
+        func item(_ t: String, _ album: String = "Thriller") -> Verse.LibraryItem {
+            var i = Verse.LibraryItem(title: t, artist: "Michael Jackson",
+                                      source: .youtube(watchURL: URL(string: "https://y/\(t)")!),
+                                      isVideo: false)
+            i.album = album
+            return i
+        }
+        let a = item("Beat It"), b = item("Human Nature"), c = item("Human Nature", "Live")
+        let tags = SidecarTags(title: "Beat It", artist: "Michael Jackson", album: "Thriller")
+        XCTAssertEqual(LibraryStore.movedMatch(for: tags, in: [a, b, c])?.id, a.id)
+        XCTAssertNil(LibraryStore.movedMatch(for: tags, in: [b, c]))
+        let dup = SidecarTags(title: "Human Nature", artist: "Michael Jackson")
+        XCTAssertNil(LibraryStore.movedMatch(for: dup, in: [a, b, c]))
     }
 }

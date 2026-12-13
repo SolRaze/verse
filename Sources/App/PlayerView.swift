@@ -141,9 +141,8 @@ private struct NowPlayingPane: View {
             // A Menu can't host a custom row of glyphs, so tap and hold are wired by hand.
             .frame(width: 34, height: 34).hitTarget()
             .onTapGesture {
-                guard var it = item else { return }
-                it.liked.toggle()
-                library.update(it)
+                guard let item else { return }
+                library.edit(item.id) { $0.liked.toggle() }
             }
             .onLongPressGesture(minimumDuration: 0.4) {
                 UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
@@ -155,9 +154,8 @@ private struct NowPlayingPane: View {
             .accessibilityValue(liked ? "On" : "Off")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
-                guard var it = item else { return }
-                it.liked.toggle()
-                library.update(it)
+                guard let item else { return }
+                library.edit(item.id) { $0.liked.toggle() }
             }
             // Inline, not a popover (#9): the strip floats directly above the button in an
             // overlay so it can't push the title row around while it's open.

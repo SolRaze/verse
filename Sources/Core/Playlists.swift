@@ -113,6 +113,18 @@ enum PlaylistFetcher {
     private static let browserUA =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
+    /// A link to one YouTube video. With `list=` it is a playlist link. `fetch` reads any other
+    /// YouTube page as its channel, so callers check this first.
+    static func isYouTubeVideo(_ url: URL) -> Bool {
+        let host = url.host?.lowercased() ?? ""
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        guard parts?.queryItems?.contains(where: { $0.name == "list" }) != true else { return false }
+        let path = url.pathComponents.dropFirst()
+        if host.contains("youtu.be") { return !path.isEmpty }
+        guard host.contains("youtube.com"), let first = path.first else { return false }
+        return first == "watch" || (["shorts", "live", "embed"].contains(first) && path.count > 1)
+    }
+
     static func fetch(url: URL) async throws -> RemotePlaylist {
         let host = url.host ?? ""
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []

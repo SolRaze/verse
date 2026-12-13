@@ -55,6 +55,7 @@ final class AirPlayVideoPlayer {
     }
 
     func load(url: URL) {
+        try? AVAudioSession.sharedInstance().setActive(true)
         player.replaceCurrentItem(with: AVPlayerItem(url: url))
         player.play()
     }

@@ -145,6 +145,7 @@ struct SettingsView: View {
     @Environment(Coordinator.self) private var coordinator
     @State private var cachesCleared = false
     @State private var wipAlert: String?
+    @State private var backup: ExportedFile?
 
     /// Planned features (mirrors my planned list) — shown faded under "In the Works", grouped by the
     /// surface they'll land on so the list reads by where it'll appear.
@@ -275,8 +276,10 @@ struct SettingsView: View {
                 Section {
                     Button(cachesCleared ? "Caches Cleared" : "Clear Caches") { clearCaches() }
                         .disabled(cachesCleared)
-                    if let backup = library.backupURL() {
-                        ShareLink(item: backup) { Text("Export Library Backup") }
+                    // Built on tap: it encodes and writes the whole library.
+                    Button("Export Library Backup") {
+                        backup = library.backupURL().map(ExportedFile.init)
+                        if backup == nil { coordinator.lastError = "Could not write the library backup." }
                     }
                 } header: {
                     Text("Storage")
@@ -308,6 +311,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .sheet(item: $backup) { ShareSheet(url: $0.url) }
             .alert(wipAlert ?? "", isPresented: .init(
                 get: { wipAlert != nil }, set: { if !$0 { wipAlert = nil } })
             ) { Button("OK", role: .cancel) {} } message: {

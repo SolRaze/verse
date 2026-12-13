@@ -272,7 +272,8 @@ struct LRCLibClient {
 
         let (data, resp) = try await session.data(for: request(c.url!))
         guard let http = resp as? HTTPURLResponse else { return nil }
-        if http.statusCode == 404 { return nil }
+        // 400 = a field it rejects, an empty artist for one. The search may still find the track.
+        if http.statusCode == 404 || http.statusCode == 400 { return nil }
         guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
         return lyrics(from: try JSONDecoder().decode(Response.self, from: data))
     }
@@ -283,7 +284,7 @@ struct LRCLibClient {
         c.queryItems = [URLQueryItem(name: "q", value: "\(q.artist) \(q.track)")]
 
         let (data, resp) = try await session.data(for: request(c.url!))
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         let hits = try JSONDecoder().decode([Response].self, from: data)
 
         let best: Response?

@@ -18,7 +18,8 @@ enum LyricsResolver {
 
     /// `cacheKey` must be stable per track (library item UUID).
     static func resolve(mediaURL: URL?, title: String, artist: String,
-                        duration: TimeInterval?, cacheKey: String) async -> Lyrics? {
+                        duration: TimeInterval?, cacheKey: String,
+                        client: LRCLibClient = LRCLibClient()) async -> Lyrics? {
         let cacheFile = cacheDir.appendingPathComponent(cacheKey + ".lrc")
         if let cached = try? String(contentsOf: cacheFile, encoding: .utf8) {
             // Empty file = cached miss: the whole chain came up dry once, don't re-hit LRCLIB
@@ -34,14 +35,13 @@ enum LyricsResolver {
         }
 
         // LRCLIB (lrclib.net — tranxuanthang/lrclib public instance).
-        let client = LRCLibClient()
         let query = LRCLibClient.Query(track: title, artist: artist, duration: duration)
-        if let lyrics = try? await client.fetch(query), let raw = lyrics.lrcText {
-            try? raw.write(to: cacheFile, atomically: true, encoding: .utf8)
-            return lyrics
-        }
-        try? "".write(to: cacheFile, atomically: true, encoding: .utf8)  // negative cache
-        return nil
+        let lyrics: Lyrics?
+        // Offline, 5xx or an unreadable body is no answer: leave no marker, so the next play retries.
+        do { lyrics = try await client.fetch(query) } catch { return nil }
+        let raw = lyrics?.lrcText
+        try? (raw ?? "").write(to: cacheFile, atomically: true, encoding: .utf8)  // "" = negative cache
+        return raw == nil ? nil : lyrics
     }
 
     /// Word timing for a track whose cached lyrics have none, from `WordLyricsClient`. Runs after

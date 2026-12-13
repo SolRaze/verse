@@ -388,13 +388,12 @@ struct LibraryView: View {
         guard let url = URL(string: linkText.trimmingCharacters(in: .whitespaces)),
               url.host != nil else { return }
         linkText = ""
+        if PlaylistFetcher.isYouTubeVideo(url) { return library.add(youtubeURL: url) }
         addingLink = true
         Task {
             defer { addingLink = false }
             do {
                 try await playlists.add(url: url)
-            } catch PlaylistFetcher.FetchError.unsupportedURL where url.host?.contains("yout") == true {
-                library.add(youtubeURL: url)   // plain video link
             } catch {
                 coordinator.lastError = error.localizedDescription
             }

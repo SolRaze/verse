@@ -56,6 +56,23 @@ final class LyricsTests: XCTestCase {
         XCTAssertNil(resolved, "cached miss must short-circuit, not re-resolve a famous track")
     }
 
+    /// Only a real answer may be remembered as a miss; a failed request leaves the track unfetched.
+    func testOnlyARealAnswerLeavesANegativeMarker() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubLRCLib.self]
+        let client = LRCLibClient(session: URLSession(configuration: config))
+        // The artist names the stub's case: offline, 503, an html page with 200, then answers.
+        for (artist, marked) in [("offline", false), ("down", false), ("html", false),
+                                 ("miss", true), ("rejected", true)] {
+            let key = "stub-\(UUID().uuidString)"
+            let found = await LyricsResolver.resolve(mediaURL: nil, title: "t", artist: artist,
+                                                     duration: nil, cacheKey: key, client: client)
+            XCTAssertNil(found, artist)
+            XCTAssertEqual(LyricsResolver.cachedRaw(for: key), marked ? "" : nil, artist)
+            LyricsResolver.invalidateNegative(cacheKey: key)
+        }
+    }
+
     func testLineIndexBoundaries() {
         let l = LRCParser.parse("[00:10.00]a\n[00:20.00]b")
         XCTAssertNil(l.lineIndex(at: 0))          // before the first line
@@ -150,5 +167,28 @@ final class LyricsTests: XCTestCase {
         // Same track queued twice: back on the second copy, not the first.
         XCTAssertEqual(Coordinator.restore(ids: [a.id, c.id, a.id], loose: [], index: 2,
                                            library: [a, c]).index, 2)
+    }
+}
+
+/// LRCLIB stand-in. `get` carries the artist in `artist_name`, `search` in `q`.
+private final class StubLRCLib: URLProtocol {
+    override class func canInit(with _: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        let query = url.query ?? "", search = url.path.hasSuffix("search")
+        let status: Int, body: String
+        if query.contains("offline") {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        } else if query.contains("down") { (status, body) = (503, "") }
+        else if query.contains("html") { (status, body) = (200, "<html></html>") }
+        else if search { (status, body) = (200, "[]") }
+        else { (status, body) = (query.contains("rejected") ? 400 : 404, "{}") }
+        let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

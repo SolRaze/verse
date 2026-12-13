@@ -194,7 +194,6 @@ final class Coordinator {
 
     init(library: LibraryStore) {
         self.library = library
-        try? player.activateAudioSession()
         // A queue file in an older shape fails to decode and starts empty.
         if let data = try? Data(contentsOf: queueFile),
            let saved = try? JSONDecoder().decode(SavedQueue.self, from: data) {
@@ -213,8 +212,9 @@ final class Coordinator {
         player.onFinished = { [weak self] in self?.advance(auto: true) }
     }
 
-    /// Launch restore: show the last-playing track in Now Playing (mini-player, lock screen) and
-    /// load it paused at its saved position, so the app opens where it left off. Files only —
+    /// Launch restore: show the last-playing track in the mini-player and load it paused at its
+    /// saved position, so the app opens where it left off. The lock screen follows on the first
+    /// play: it needs an active audio session, and that stops other apps' audio. Files only —
     /// re-loading a YouTube stream would need a network fetch on cold start. No play is counted.
     private func primeRestored() {
         guard queue.indices.contains(queueIndex) else { return }
@@ -481,10 +481,10 @@ final class Coordinator {
     private func upgradePlaceholderTitle(_ item: LibraryItem, from ex: YouTubeSource.Extracted) {
         guard case let .youtube(watchURL) = item.source,
               item.title == watchURL.absoluteString else { return }
-        var named = item
-        named.title = ex.title
-        named.artist = ex.author
-        library.update(named)
+        library.edit(item.id) {
+            $0.title = ex.title
+            $0.artist = ex.author
+        }
         nowTitle = ex.title
         nowArtist = ex.author
     }

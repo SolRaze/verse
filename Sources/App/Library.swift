@@ -1038,19 +1038,31 @@ final class LibraryStore {
         // their identity, so play counts, likes, and the id-keyed lyric/artwork caches survive.
         var previous: [String: LibraryItem] = [:]
         for item in items where item.folders.first == rootName {
-            guard case .file = item.source, let url = resolveURL(item) else { continue }
-            previous[(item.folders + [url.lastPathComponent]).joined(separator: "/")] = item
+            guard case .file = item.source else { continue }
+            // A moved file's bookmark may not resolve. The id keeps it here for `movedMatch`.
+            let name = resolveURL(item)?.lastPathComponent ?? item.id.uuidString
+            previous[(item.folders + [name]).joined(separator: "/")] = item
         }
         items.removeAll { $0.folders.first == rootName }
 
         let files = FileManager.default
             .enumerator(at: root, includingPropertiesForKeys: nil)?
             .compactMap { $0 as? URL } ?? []
+        // Items with no file at their old path any more. Each is claimed at most once, and an
+        // item whose file is still there is never offered, so no id lands on two tracks.
+        let present = Set(files.map {
+            ([rootName] + relativeComponents(of: $0, under: root)).joined(separator: "/")
+        })
+        var gone = previous.filter { !present.contains($0.key) }.map(\.value)
         for url in files where Self.mediaExtensions.contains(url.pathExtension.lowercased()) {
             // Path from root's parent down to (but not including) the file = folder chain.
             let rel = relativeComponents(of: url, under: root)
             guard let item = importFile(url, folders: [rootName] + rel.dropLast(),
-                                        previous: previous) else { continue }
+                                        previous: previous, moved: { tags in
+                guard let hit = Self.movedMatch(for: tags, in: gone) else { return nil }
+                gone.removeAll { $0.id == hit.id }
+                return hit
+            }) else { continue }
             let sidecar = url.deletingPathExtension().appendingPathExtension("lrc")
             if let lrc = try? String(contentsOf: sidecar, encoding: .utf8) {
                 LyricsResolver.attach(lrcText: lrc, cacheKey: item.id.uuidString)
@@ -1067,7 +1079,8 @@ final class LibraryStore {
 
     @discardableResult
     private func importFile(_ url: URL, folders: [String],
-                            previous: [String: LibraryItem] = [:]) -> LibraryItem? {
+                            previous: [String: LibraryItem] = [:],
+                            moved: (SidecarTags) -> LibraryItem? = { _ in nil }) -> LibraryItem? {
         guard let bookmark = try? url.bookmarkData(options: .minimalBookmark) else { return nil }
         let base = url.deletingPathExtension().lastPathComponent
         let parts = base.components(separatedBy: " - ")
@@ -1082,9 +1095,20 @@ final class LibraryStore {
             folders: folders, dateAdded: Date())
         item.basename = base
 
+        // Sidecar tags beat everything — they're the on-disk source of truth. Beside the
+        // file first, then the user-picked sidecar folder (Settings › Metadata Location).
+        var sidecarData = try? Data(contentsOf: SidecarTags.url(besides: url))
+        if sidecarData == nil, let (base, release) = sidecarBase(for: url) {
+            sidecarData = try? Data(contentsOf:
+                base.appendingPathExtension("verse").appendingPathExtension("json"))
+            release()
+        }
+        let tags = sidecarData.flatMap { try? JSONDecoder().decode(SidecarTags.self, from: $0) }
+
         // Same file as before (re-import): keep its identity and history; in-app edits beat
         // the filename re-parse.
-        if let old = previous[(folders + [url.lastPathComponent]).joined(separator: "/")] {
+        let path = (folders + [url.lastPathComponent]).joined(separator: "/")
+        if let old = previous[path] ?? tags.flatMap(moved) {
             item.id = old.id
             item.dateAdded = old.dateAdded
             item.playCount = old.playCount
@@ -1094,16 +1118,7 @@ final class LibraryStore {
             item.artist = old.artist
         }
 
-        // Sidecar tags beat everything — they're the on-disk source of truth. Beside the
-        // file first, then the user-picked sidecar folder (Settings › Metadata Location).
-        var sidecarData = try? Data(contentsOf: SidecarTags.url(besides: url))
-        if sidecarData == nil, let (base, release) = sidecarBase(for: url) {
-            sidecarData = try? Data(contentsOf:
-                base.appendingPathExtension("verse").appendingPathExtension("json"))
-            release()
-        }
-        if let data = sidecarData,
-           let tags = try? JSONDecoder().decode(SidecarTags.self, from: data) {
+        if let tags {
             item.title = tags.title
             item.artist = tags.artist
             if let liked = tags.liked { item.liked = liked }
@@ -1121,6 +1136,17 @@ final class LibraryStore {
 
         items.append(item)
         return item
+    }
+
+    /// A file moved or renamed on disk misses the path lookup in a re-import. Its sidecar
+    /// moved with it, so the previous item with the same title, artist and album keeps its
+    /// id, and in-app playlists keep the track. Only an unambiguous match counts.
+    static func movedMatch(for tags: SidecarTags, in gone: [LibraryItem]) -> LibraryItem? {
+        let hits = gone.filter {
+            $0.title == tags.title && $0.artist == tags.artist
+                && $0.album == (tags.album ?? $0.album)
+        }
+        return hits.count == 1 ? hits[0] : nil
     }
 
     // MARK: - Filesystem-style browsing
@@ -1177,6 +1203,14 @@ final class LibraryStore {
                                  source: .youtube(watchURL: youtubeURL), isVideo: true,
                                  dateAdded: Date()))
         save()
+    }
+
+    /// Change one track in place. For callers holding a copy that may be old (the queue's), where
+    /// `update` would write every stale field back.
+    func edit(_ id: UUID, _ change: (inout LibraryItem) -> Void) {
+        guard var item = items.first(where: { $0.id == id }) else { return }
+        change(&item)
+        update(item)
     }
 
     func update(_ item: LibraryItem) {

@@ -522,11 +522,6 @@ private struct StudioEditor: View {
         .onDisappear { model.pause() }
     }
 
-    private struct ExportedFile: Identifiable {
-        let url: URL
-        var id: URL { url }
-    }
-
     /// 9:16 picture with the lyrics as they will export. Tap plays or pauses; dragging up or
     /// down moves the lyrics.
     private var preview: some View {
@@ -748,7 +743,13 @@ private struct StudioPlayerView: UIViewRepresentable {
     }
 }
 
-private struct ShareSheet: UIViewControllerRepresentable {
+/// A written file waiting for `ShareSheet`, for `sheet(item:)`.
+struct ExportedFile: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context _: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: [url], applicationActivities: nil)

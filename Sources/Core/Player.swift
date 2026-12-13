@@ -80,6 +80,8 @@ final class Player: NSObject {
         super.init()
         vlc.delegate = self
         vlc.drawable = videoView
+        // Category only, for every engine in the app. Activating here would stop other apps' audio.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         // Resume after an interruption ends (phone call, Siri, another app's audio). Without
         // this the session stays deactivated and playback never comes back until relaunch.
         NotificationCenter.default.addObserver(
@@ -95,7 +97,8 @@ final class Player: NSObject {
         }
     }
 
-    /// Must succeed before any playback, or there is no background audio and no CarPlay.
+    /// Must succeed before any playback, or there is no background audio and no CarPlay. Stops
+    /// other apps' audio, so only a play may call it, never launch or foreground.
     func activateAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default)
@@ -107,8 +110,8 @@ final class Player: NSObject {
     /// restart" bug). Reactivate it and, if the user meant to be playing, resume — reloading the
     /// media when VLC fully stopped rather than merely paused.
     func resumePlaybackIfNeeded() {
-        try? AVAudioSession.sharedInstance().setActive(true)
         guard intendedPlaying, !vlc.isPlaying else { return }
+        try? activateAudioSession()
         switch vlc.state {
         case .stopped, .ended, .error:
             guard let item = current else { return }
@@ -173,7 +176,7 @@ final class Player: NSObject {
             artwork: current?.artwork)
     }
 
-    func play() { intendedPlaying = true; vlc.play() }
+    func play() { intendedPlaying = true; try? activateAudioSession(); vlc.play() }
     func pause() { intendedPlaying = false; writeResumePosition(); vlc.pause() }
 
     func stop() {
@@ -238,7 +241,11 @@ extension Player: VLCMediaPlayerDelegate {
             isPlaying = vlc.isPlaying
             syncNowPlaying()
             if was != isPlaying { snapshot() }
-            if vlc.state == .ended { onFinished?() }
+            if vlc.state == .ended {
+                // Ran to the end: foreground must not replay it. The next track's load sets it again.
+                intendedPlaying = false
+                onFinished?()
+            }
         }
     }
 }
