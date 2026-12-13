@@ -115,10 +115,12 @@ enum Pref {
                      blue: Double(v & 0xFF) / 255)
     }
 
+    /// A wide-gamut pick reads outside 0...1 in sRGB, so each channel is clamped into it.
     static func hex(of color: Color) -> String {
         var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
         UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
-        return String(format: "%02X%02X%02X", Int(r * 255), Int(g * 255), Int(b * 255))
+        func byte(_ c: CGFloat) -> Int { Int((min(max(c, 0), 1) * 255).rounded()) }
+        return String(format: "%02X%02X%02X", byte(r), byte(g), byte(b))
     }
 }
 
@@ -352,7 +354,7 @@ struct MetadataSettingsView: View {
             Section {
                 Toggle("Online Metadata", isOn: $onlineMetadata)
             } footer: {
-                Text("Looks up album, artist and high-res cover art via MusicBrainz on import and rescan. The Fetch buttons below always go online regardless. Off by default — no network unless you ask.")
+                Text("Off by default. Looks up album, artist and high-res cover art via MusicBrainz on import and rescan, and artist photos via Deezer. The Fetch buttons below always go online regardless. Lyrics are looked up on LRCLIB on import and on play, with this on or off.")
             }
 
             Section {

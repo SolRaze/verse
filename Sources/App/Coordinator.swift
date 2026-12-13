@@ -173,6 +173,7 @@ final class Coordinator {
 
     // MARK: - Sleep timer (Settings › Playback)
 
+    /// Whole minutes left on the timer, counted down once a minute.
     private(set) var sleepMinutes: Int?
     private var sleepTask: Task<Void, Never>?
 
@@ -181,12 +182,15 @@ final class Coordinator {
         sleepTask = nil
         sleepMinutes = minutes
         guard let minutes else { return }
+        let end = ContinuousClock.now + .seconds(minutes * 60)
         sleepTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Double(minutes) * 60))
-            guard !Task.isCancelled else { return }
+            for left in stride(from: minutes - 1, through: 0, by: -1) {
+                try? await Task.sleep(until: end - .seconds(left * 60), clock: .continuous)
+                guard !Task.isCancelled else { return }
+                self?.sleepMinutes = left > 0 ? left : nil
+            }
             self?.player.pause()
             self?.airPlayer.player.pause()
-            self?.sleepMinutes = nil
         }
     }
 
@@ -439,6 +443,7 @@ final class Coordinator {
                     upgradePlaceholderTitle(item, from: ex)
                     engine = .airplay
                     player.stop()
+                    releaseVideoScope()
                     airPlayer.skipSegments = []
                     airPlayer.load(url: ex.streamURL)
                     loadSkipSegments(videoID: ex.videoID, for: ex.streamURL)
@@ -447,6 +452,7 @@ final class Coordinator {
                     let ex = try await YouTubeSource.extract(watchURL: watchURL, audioOnly: true)
                     try Task.checkCancellation()
                     engine = .vlc
+                    releaseVideoScope()
                     airPlayer.stop()
                     player.load(
                         Player.Item(url: ex.streamURL, title: item.title, artist: item.artist),

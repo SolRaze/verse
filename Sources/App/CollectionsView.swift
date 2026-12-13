@@ -561,7 +561,9 @@ struct ArtistPage: View {
                     .task {
                         let key = "artist-" + artist.name
                         portrait = Artwork.image(for: key)
+                        // An artist photo is an online metadata lookup, so it follows that toggle.
                         if portrait == nil,
+                           UserDefaults.standard.bool(forKey: Pref.onlineMetadata),
                            let img = await MetadataScraper.artistImage(named: artist.name) {
                             Artwork.store(image: img, key: key)
                             portrait = img
@@ -984,12 +986,19 @@ struct AlbumFinderSheet: View {
                                                ? "MusicBrainz had nothing for “\(query)”. Edit the search below and try again."
                                                : "Every match was filtered out. Turn off “Only my track count” below."))
                 }
+                if library.rescanning {
+                    Text("A match can be applied once the rescan finishes.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 ForEach(shown) { c in
                     Button {
                         applying = c.id
                         Task {
-                            await library.applyAlbumCandidate(c, to: albumName)
-                            dismiss()
+                            if await library.applyAlbumCandidate(c, to: albumName) {
+                                dismiss()
+                            } else {
+                                applying = nil
+                            }
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -999,7 +1008,7 @@ struct AlbumFinderSheet: View {
                         }
                     }
                     .tint(.primary)
-                    .disabled(applying != nil)
+                    .disabled(applying != nil || library.rescanning)
                     .overlay(alignment: .trailing) {
                         if applying == c.id { ProgressView() }
                     }

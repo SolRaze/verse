@@ -863,9 +863,12 @@ final class LibraryStore {
         }
     }
 
-    /// Settings finder: apply a user-chosen release to every track of an album folder.
-    func applyAlbumCandidate(_ cand: MetadataScraper.AlbumCandidate, to albumName: String) async {
-        guard !rescanning else { return }
+    /// Settings finder: apply a user-chosen release to every track of an album folder. False,
+    /// with nothing applied, while a rescan is running.
+    @discardableResult
+    func applyAlbumCandidate(_ cand: MetadataScraper.AlbumCandidate,
+                             to albumName: String) async -> Bool {
+        guard !rescanning else { return false }
         rescanning = true
         defer { rescanning = false; rescanStatus = "" }
         rescanStatus = "Album · \(cand.album)"
@@ -873,6 +876,7 @@ final class LibraryStore {
         let detail = await MetadataScraper.albumDetail(mbid: cand.releaseMBID)
         applyAlbum(candidate: cand, tracks: detail.tracks, cover: detail.cover,
                    to: groupItems, wantTags: true, wantArt: true, force: true)
+        return true
     }
 
     /// Find Artwork: stamp a user-chosen cover on every track of an album folder.

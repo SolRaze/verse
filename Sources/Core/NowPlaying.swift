@@ -9,9 +9,8 @@ import UIKit
 /// plays audio and populates MPNowPlayingInfoCenter appears on the car's Now Playing screen for
 /// free; the steering-wheel and dashboard controls arrive through MPRemoteCommandCenter.
 ///
-/// The interesting part is `render(...)`: the car draws the artwork large, so we draw the current
-/// synced-lyric window into the artwork and republish it whenever the line changes. That puts
-/// karaoke lyrics on the car display with no entitlement at all.
+/// Artwork is always the track's real cover. With "CarPlay Lyrics" on, the current synced line
+/// goes in the artist field as it changes; the Lock Screen gets lines through the Live Activity.
 @MainActor
 final class NowPlaying {
     struct Track {
