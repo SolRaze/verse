@@ -37,7 +37,8 @@ struct TrackSheets: ViewModifier {
     }
 }
 
-/// Navigation value for an album page. `name` is a `LibraryItem.albumKey`.
+/// Navigation value for an album page. `name` is a `LibraryItem.albumKey`; show it with
+/// `LibraryItem.albumName(ofKey:)`.
 struct AlbumRef: Hashable { let name: String }
 
 /// Album list row: real cover from any track in the album, name + track count.
@@ -61,7 +62,7 @@ struct AlbumRow: View {
             .frame(width: 40, height: 40)
             .clipShape(RoundedRectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 1) {
-                Text(name).lineLimit(1)
+                Text(LibraryItem.albumName(ofKey: name)).lineLimit(1)
                 Text(itemCountText(count)).font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -92,7 +93,7 @@ struct CollectionTile: View {
             .aspectRatio(1, contentMode: .fill)
             .clipShape(circular ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 8)))
 
-            Text(name).font(.footnote.weight(.medium)).lineLimit(1)
+            Text(LibraryItem.albumName(ofKey: name)).font(.footnote.weight(.medium)).lineLimit(1)
             Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
     }
@@ -400,7 +401,7 @@ struct CollectionPage: View {
             let buckets = Dictionary(grouping: songs, by: key)
             ForEach(buckets.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending },
                     id: \.self) { name in
-                Section(name) {
+                Section(LibraryItem.albumName(ofKey: name)) {
                     ForEach(buckets[name] ?? []) { item in songButton(item, queue: songs) }
                 }
             }
@@ -689,7 +690,8 @@ struct AlbumPage: View {
                     .frame(width: 220, height: 220)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                    Text(album.name).font(.title3.bold()).multilineTextAlignment(.center)
+                    Text(LibraryItem.albumName(ofKey: album.name)).font(.title3.bold())
+                        .multilineTextAlignment(.center)
                     Text([artistLine, itemCountText(tracks.count)].filter { !$0.isEmpty }
                         .joined(separator: " · "))
                         .font(.footnote).foregroundStyle(.secondary)
@@ -738,7 +740,7 @@ struct AlbumPage: View {
             }
         }
         .listStyle(.plain)
-        .navigationTitle(album.name)
+        .navigationTitle(LibraryItem.albumName(ofKey: album.name))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -838,7 +840,7 @@ struct EditAlbumSheet: View {
         .presentationDetents([.medium])
         .themedTint()
         .onAppear {
-            name = albumName
+            name = LibraryItem.albumName(ofKey: albumName)
             artist = sharedArtist
             originalName = name
             originalArtist = artist
@@ -961,6 +963,8 @@ struct AlbumFinderSheet: View {
     @State private var query = ""
     @State private var sort: FinderSort = .relevance
     @State private var matchingOnly = false
+    /// The search in flight. A new one cancels it, so its results can't land over the new ones.
+    @State private var searchTask: Task<Void, Never>?
 
     /// Sort + filter applied to whatever the last search returned (#6e).
     private var shown: [MetadataScraper.AlbumCandidate] {
@@ -1012,19 +1016,29 @@ struct AlbumFinderSheet: View {
             }
         }
         .task {
-            query = albumName
-            candidates = await library.albumCandidates(for: albumName)
-            loading = false
+            query = LibraryItem.albumName(ofKey: albumName)
+            search(nil)
         }
+        .onDisappear { searchTask?.cancel() }
     }
 
     private func runSearch() {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
+        search(q)
+    }
+
+    /// nil searches from the album's own tags.
+    private func search(_ q: String?) {
+        searchTask?.cancel()
         loading = true
-        Task {
+        searchTask = Task {
+            let found: [MetadataScraper.AlbumCandidate]
             // Free-text goes through the pivoting search, not the tag-seeded one (#6d).
-            candidates = await library.searchAlbums(query: q)
+            if let q { found = await library.searchAlbums(query: q) }
+            else { found = await library.albumCandidates(for: albumName) }
+            guard !Task.isCancelled else { return }
+            candidates = found
             loading = false
         }
     }
@@ -1044,6 +1058,8 @@ struct AlbumArtworkFinderSheet: View {
     @State private var query = ""
     @State private var sort: FinderSort = .relevance
     @State private var matchingOnly = false
+    /// The search in flight. A new one cancels it, so its covers can't land among the new ones.
+    @State private var searchTask: Task<Void, Never>?
 
     private let cols = [GridItem(.adaptive(minimum: 140), spacing: 12)]
 
@@ -1064,7 +1080,7 @@ struct AlbumArtworkFinderSheet: View {
                 } else if shown.isEmpty {
                     ContentUnavailableView("No artwork found", systemImage: "photo",
                                            description: Text(covers.isEmpty
-                                               ? "MusicBrainz / Cover Art Archive had no covers for “\(query.isEmpty ? albumName : query)”."
+                                               ? "MusicBrainz / Cover Art Archive had no covers for “\(query.isEmpty ? LibraryItem.albumName(ofKey: albumName) : query)”."
                                                : "Every cover was filtered out. Turn off “Only my track count” below."))
                         .padding(.top, 40)
                 } else {
@@ -1106,26 +1122,40 @@ struct AlbumArtworkFinderSheet: View {
             }
         }
         .task {
-            query = albumName
-            await load(await library.albumCandidates(for: albumName))
+            query = LibraryItem.albumName(ofKey: albumName)
+            search(nil)
         }
+        .onDisappear { searchTask?.cancel() }
     }
 
     private func runSearch() {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
+        search(q)
+    }
+
+    /// nil searches from the album's own tags.
+    private func search(_ q: String?) {
+        searchTask?.cancel()
         loading = true
         covers = []
-        Task { await load(await library.searchAlbums(query: q)) }
+        searchTask = Task {
+            let cands: [MetadataScraper.AlbumCandidate]
+            if let q { cands = await library.searchAlbums(query: q) }
+            else { cands = await library.albumCandidates(for: albumName) }
+            await load(cands)
+        }
     }
 
     /// Covers arrive one at a time (one CAA hop each) and are appended as they land, so the grid
-    /// fills progressively instead of blocking on the slowest release.
+    /// fills progressively instead of blocking on the slowest release. A cancelled search stops
+    /// adding.
     private func load(_ cands: [MetadataScraper.AlbumCandidate]) async {
         for cand in cands {
-            if let img = await MetadataScraper.coverArt(mbid: cand.releaseMBID) {
-                covers.append((cand, img))
-            }
+            guard !Task.isCancelled else { return }
+            let img = await MetadataScraper.coverArt(mbid: cand.releaseMBID)
+            guard !Task.isCancelled else { return }
+            if let img { covers.append((cand, img)) }
         }
         loading = false
     }

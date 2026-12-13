@@ -27,14 +27,17 @@ enum LyricsResolver {
             return cached.isEmpty ? nil : LRCParser.parse(cached)
         }
 
-        var found = sidecar(for: mediaURL)
+        var found = keptRaw(for: cacheKey) ?? sidecar(for: mediaURL)
         if found == nil { found = await embedded(in: mediaURL) }
         if let raw = found {
             try? raw.write(to: cacheFile, atomically: true, encoding: .utf8)
             return LRCParser.parse(raw)
         }
 
-        // LRCLIB (lrclib.net — tranxuanthang/lrclib public instance).
+        // LRCLIB (lrclib.net — tranxuanthang/lrclib public instance). With no length given, the
+        // file's own is read, so a hit is checked against this cut of the song.
+        var duration = duration
+        if duration == nil { duration = await mediaDuration(mediaURL) }
         let query = LRCLibClient.Query(track: title, artist: artist, duration: duration)
         let lyrics: Lyrics?
         // Offline, 5xx or an unreadable body is no answer: leave no marker, so the next play retries.
@@ -42,6 +45,13 @@ enum LyricsResolver {
         let raw = lyrics?.lrcText
         try? (raw ?? "").write(to: cacheFile, atomically: true, encoding: .utf8)  // "" = negative cache
         return raw == nil ? nil : lyrics
+    }
+
+    /// Length of a media file in seconds; nil for no file, or one AVFoundation can't read.
+    static func mediaDuration(_ url: URL?) async -> TimeInterval? {
+        guard let url, let d = try? await AVURLAsset(url: url).load(.duration).seconds,
+              d.isFinite, d > 0 else { return nil }
+        return d
     }
 
     /// Word timing for a track whose cached lyrics have none, from `WordLyricsClient`. Runs after
@@ -83,8 +93,8 @@ enum LyricsResolver {
 
     /// Raw cached text for a track — "" means a cached miss. For the sidecar export.
     static func cachedRaw(for cacheKey: String) -> String? {
-        try? String(contentsOf: cacheDir.appendingPathComponent(cacheKey + ".lrc"),
-                    encoding: .utf8)
+        (try? String(contentsOf: cacheDir.appendingPathComponent(cacheKey + ".lrc"),
+                     encoding: .utf8)) ?? keptRaw(for: cacheKey)
     }
 
     /// Whether resolved lyrics are cached, as a stat instead of a read. A zero-byte file is the
@@ -117,10 +127,28 @@ enum LyricsResolver {
         }
     }
 
-    /// Caches lyrics for a track: an imported sidecar, or a hand pick via `LibraryStore.attachLyrics`.
+    /// Caches lyrics for a track: an imported sidecar, or a hand pick via `keep`.
     static func attach(lrcText: String, cacheKey: String) {
         try? lrcText.write(to: cacheDir.appendingPathComponent(cacheKey + ".lrc"),
                            atomically: true, encoding: .utf8)
+    }
+
+    /// Lyrics the user picked by hand: cached, and kept in Application Support, which iOS does
+    /// not purge and Clear Caches does not touch. A loose file has no folder to hold a sidecar,
+    /// so this copy is the only one that lasts.
+    static func keep(lrcText: String, cacheKey: String) {
+        attach(lrcText: lrcText, cacheKey: cacheKey)
+        try? FileManager.default.createDirectory(at: keptDir, withIntermediateDirectories: true)
+        try? lrcText.write(to: keptDir.appendingPathComponent(cacheKey + ".lrc"),
+                           atomically: true, encoding: .utf8)
+    }
+
+    static let keptDir = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("picked-lyrics", isDirectory: true)
+
+    private static func keptRaw(for cacheKey: String) -> String? {
+        try? String(contentsOf: keptDir.appendingPathComponent(cacheKey + ".lrc"), encoding: .utf8)
     }
 
     private static func sidecar(for mediaURL: URL?) -> String? {

@@ -22,6 +22,15 @@ enum Artwork {
         dir.appendingPathComponent(key + ".jpg")
     }
 
+    /// Covers the user picked by hand, kept in Application Support, which iOS does not purge and
+    /// Clear Caches does not touch. Read before the cached copy, which may since hold the
+    /// file's own embedded art again.
+    private static func kept(for key: String) -> URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("picked-artwork", isDirectory: true)
+            .appendingPathComponent(key + ".jpg")
+    }
+
     /// 180px covers the biggest row that asks for one (44pt at 3×) with headroom to spare.
     private static let thumbPx = 180
     private static let thumbSuffix = "-thumb"
@@ -37,14 +46,16 @@ enum Artwork {
     /// those run inside a view body, once per candidate.
     static func hasArt(for key: String) -> Bool {
         if cache.object(forKey: key as NSString) != nil { return true }
-        let size = (try? file(for: key).resourceValues(forKeys: [.fileSizeKey]))?.fileSize
-        return (size ?? 0) > 0
+        return [kept(for: key), file(for: key)].contains {
+            ((try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > 0
+        }
     }
 
     /// Cheap: memory cache, then disk. Returns nil when the file has no embedded art.
     static func image(for key: String) -> UIImage? {
         if let hit = cache.object(forKey: key as NSString) { return hit }
-        guard let img = UIImage(contentsOfFile: file(for: key).path) else { return nil }
+        guard let img = UIImage(contentsOfFile: kept(for: key).path)
+                ?? UIImage(contentsOfFile: file(for: key).path) else { return nil }
         cache.setObject(img, forKey: key as NSString)
         return img
     }
@@ -100,6 +111,17 @@ enum Artwork {
         cache.setObject(thumb, forKey: key as NSString)
     }
 
+    /// A cover the user picked: stored as above, and kept where Clear Caches can't reach it.
+    static func keep(image: UIImage, key: String) {
+        store(image: image, key: key)
+        guard let jpg = (image.preparingThumbnail(of: CGSize(width: 600, height: 600)) ?? image)
+            .jpegData(compressionQuality: 0.8) else { return }
+        let url = kept(for: key)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? jpg.write(to: url)
+    }
+
     /// Average colour of an image, saturation/brightness nudged up so it reads as an accent on
     /// black (a raw average is often muddy). For the "Colour From Cover" lyrics tint.
     /// ponytail: CIAreaAverage — one pixel, no palette clustering; swap for a vibrant-colour
@@ -123,11 +145,13 @@ enum Artwork {
     }
 
     /// Drop the cached thumbnail (or a negative marker) so the next store() re-extracts.
-    /// Both tiers, or a refetched cover would still show the stale row-sized copy.
+    /// Both tiers, or a refetched cover would still show the stale row-sized copy. A kept pick
+    /// goes too: whatever replaces it is the newer choice.
     static func invalidate(key: String) {
         for k in [key, key + thumbSuffix] {
             cache.removeObject(forKey: k as NSString)
             try? FileManager.default.removeItem(at: file(for: k))
         }
+        try? FileManager.default.removeItem(at: kept(for: key))
     }
 }

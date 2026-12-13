@@ -37,7 +37,7 @@ final class MetadataScraperTests: XCTestCase {
         """
         let parsed = try XCTUnwrap(MetadataScraper.parse(Data(json.utf8)))
         XCTAssertEqual(parsed.title, "Placeholder Song")
-        XCTAssertEqual(parsed.artist, "First ArtistSecond Artist")   // artist-credit names joined
+        XCTAssertEqual(parsed.artist, "First Artist & Second Artist")   // joined by joinphrase
         XCTAssertEqual(parsed.album, "Placeholder Album")
         XCTAssertEqual(parsed.releaseMBID, "22222222-2222-2222-2222-222222222222")
     }
@@ -61,6 +61,15 @@ final class MetadataScraperTests: XCTestCase {
         XCTAssertEqual(cands[0].year, "2019")
         XCTAssertEqual(cands[0].trackCount, 10)
         XCTAssertEqual(cands[1].trackCount, 12)   // summed across two discs when track-count absent
+    }
+
+    func testCandidateArtistKeepsJoinPhrase() {
+        let json = """
+        {"releases":[{"id":"cccc","title":"Split","artist-credit":[
+          {"name":"One","joinphrase":" feat. "},{"name":"Two"}]}]}
+        """
+        XCTAssertEqual(MetadataScraper.parseCandidates(Data(json.utf8)).first?.artist,
+                       "One feat. Two")
     }
 
     // MARK: - matchTracklist (folder files -> release tracklist)

@@ -68,12 +68,15 @@ struct Lyrics: Equatable {
         func stamp(_ t: TimeInterval) -> String {
             String(format: "%02d:%05.2f", Int(t) / 60, t.truncatingRemainder(dividingBy: 60))
         }
-        return lines.map { line in
+        // `offset` is the file's milliseconds turned to seconds with the sign flipped; see
+        // `LRCParser.offsetTag`.
+        let header = offset == 0 ? [] : [String(format: "[offset:%+d]", Int((-offset * 1000).rounded()))]
+        return (header + lines.map { line in
             let body = line.words.isEmpty
                 ? line.text
                 : line.words.map { "<\(stamp($0.time))>\($0.text)" }.joined()
             return "[\(stamp(line.time))]\(body)"
-        }.joined(separator: "\n")
+        }).joined(separator: "\n")
     }
 
     /// Whether a word-timed result is the same cut of the song as the line-timed one already

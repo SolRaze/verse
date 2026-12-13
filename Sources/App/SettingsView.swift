@@ -284,7 +284,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Storage")
                 } footer: {
-                    Text("Clear Caches drops cached lyrics, artwork and waveforms — including remembered \"nothing found\" results. Export Library Backup shares one JSON with the whole library, playlists and folders (covers YouTube items, which have no files to carry sidecars).")
+                    Text("Clear Caches drops cached lyrics, artwork and waveforms — including remembered \"nothing found\" results. Covers and lyrics you picked by hand are kept. Export Library Backup shares one JSON with the whole library, playlists and folders (covers YouTube items, which have no files to carry sidecars).")
                 }
 
                 // Faded skeletons for what's planned — tap says so. Same planned list.

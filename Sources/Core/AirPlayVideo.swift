@@ -22,8 +22,10 @@ final class AirPlayVideoPlayer {
     private(set) var isExternal = false   // true while video is on the car / TV
     private(set) var isPlaying = false
 
-    /// SponsorBlock segments for the current item; entering one seeks past it.
+    /// SponsorBlock segments for the current item; entering one seeks past it while the
+    /// Settings toggle is on, read on load as the VLC player does.
     var skipSegments: [(start: TimeInterval, end: TimeInterval)] = []
+    private var sponsorBlockEnabled = false
 
     /// Fired when the video plays to its end, so the queue moves on.
     var onFinished: (() -> Void)?
@@ -51,7 +53,7 @@ final class AirPlayVideoPlayer {
             Task { @MainActor in
                 guard let self else { return }
                 let t = time.seconds
-                if let seg = self.skipSegments.first(where: { t >= $0.start && t < $0.end - 0.5 }) {
+                if self.sponsorBlockEnabled, let seg = self.skipSegments.first(where: { t >= $0.start && t < $0.end - 0.5 }) {
                     self.player.seek(to: CMTime(seconds: seg.end, preferredTimescale: 600))
                 }
             }
@@ -60,6 +62,7 @@ final class AirPlayVideoPlayer {
 
     func load(url: URL) {
         try? AVAudioSession.sharedInstance().setActive(true)
+        sponsorBlockEnabled = UserDefaults.standard.bool(forKey: Pref.sponsorBlock)
         let item = AVPlayerItem(url: url)
         observeEnd(of: item)
         player.replaceCurrentItem(with: item)

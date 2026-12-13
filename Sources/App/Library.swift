@@ -105,9 +105,31 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     /// libraries decode cleanly.
     var album: String = ""
 
-    /// How this track groups under Albums: its album tag, else the folder it sits in. Empty
-    /// only for a loose, tagless file.
-    var albumKey: String { album.isEmpty ? (folders.last ?? "") : album }
+    /// The album as shown: its album tag, else the folder it sits in. Empty only for a loose,
+    /// tagless file.
+    var albumName: String { album.isEmpty ? (folders.last ?? "") : album }
+
+    /// How this track groups under Albums: the album name, then the folder the file was
+    /// imported into (a `Disc 2` folder counts as its parent), so two albums sharing a name stay
+    /// apart. Empty when the name is. Show it with `albumName(ofKey:)`.
+    var albumKey: String {
+        let name = albumName
+        guard !name.isEmpty else { return "" }
+        var place = importFolders ?? folders
+        // Read on every album filter, so a plain prefix test rather than a regex.
+        if let last = place.last?.lowercased(),
+           let tag = ["disc", "disk", "cd"].first(where: { last.hasPrefix($0) }),
+           Int(last.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)) != nil {
+            place.removeLast()
+        }
+        return name + "\u{1F}" + place.joined(separator: "/")
+    }
+
+    /// The album name inside an `albumKey`; any other string comes back as it is.
+    static func albumName(ofKey key: String) -> String {
+        key.split(separator: "\u{1F}", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map(String.init) ?? key
+    }
 
     /// Position within the album, filled by the online album lookup (disc-aware). Optional so
     /// older libraries decode cleanly; nil sorts after numbered tracks, then by title.
@@ -122,6 +144,10 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     /// Media file's name without extension, stored on import: a loose `.lrc` is matched on it
     /// without resolving the bookmark. Nil for streams and libraries saved before this field.
     var basename: String?
+
+    /// `folders` as imported. An in-app move leaves it, so the track stays in its album. Nil for
+    /// streams and libraries saved before this field.
+    var importFolders: [String]?
 
     /// When it entered the library — powers "Date Added" sorting. Optional so libraries saved
     /// before this field decode cleanly (nil sorts oldest).
@@ -623,7 +649,8 @@ final class LibraryStore {
         let skipFound = UserDefaults.standard.bool(forKey: Pref.skipAlreadyFound)
         var hits = 0, misses = 0, skipped = 0
         fetchConflicts = []      // this run's conflicts, not the last one's
-        for (albumName, groupItems) in groups {
+        for (albumKey, groupItems) in groups {
+            let albumName = LibraryItem.albumName(ofKey: albumKey)
             // #6b: a folder where every track already has what this pass would fetch costs a
             // rate-limited round trip to learn nothing. Skip it unless the user asked not to.
             if skipFound, groupItems.allSatisfy({ complete($0, wantTags: wantTags, wantArt: wantArt) }) {
@@ -828,7 +855,7 @@ final class LibraryStore {
     func applyAlbumArtwork(_ image: UIImage, to albumName: String) async {
         for item in items where item.albumKey == albumName {
             Artwork.invalidate(key: item.id.uuidString)
-            Artwork.store(image: image, key: item.id.uuidString)
+            Artwork.keep(image: image, key: item.id.uuidString)
         }
         artworkVersion += 1
     }
@@ -842,10 +869,10 @@ final class LibraryStore {
     }
 
     /// Settings finder: candidates for an album folder, seeded from its current tags.
-    func albumCandidates(for albumName: String) async -> [MetadataScraper.AlbumCandidate] {
-        let groupItems = items.filter { $0.albumKey == albumName }
+    func albumCandidates(for albumKey: String) async -> [MetadataScraper.AlbumCandidate] {
+        let groupItems = items.filter { $0.albumKey == albumKey }
         return await MetadataScraper.albumCandidates(
-            album: albumName, artist: Self.commonArtist(groupItems))
+            album: LibraryItem.albumName(ofKey: albumKey), artist: Self.commonArtist(groupItems))
     }
 
     /// Finder free-text search (#6d): matches album title OR artist, so an artist name pivots to
@@ -931,7 +958,7 @@ final class LibraryStore {
     /// never replaces them, and written over the `.lrc` sidecar so the choice survives a cache
     /// purge or re-import.
     func attachLyrics(_ raw: String, to item: LibraryItem) {
-        LyricsResolver.attach(lrcText: raw, cacheKey: item.id.uuidString)
+        LyricsResolver.keep(lrcText: raw, cacheKey: item.id.uuidString)
         LyricsResolver.markNoWords(cacheKey: item.id.uuidString)
         exportLyricsSidecar(item, overwrite: true)
     }
@@ -1191,6 +1218,7 @@ final class LibraryStore {
             isVideo: Self.videoExtensions.contains(url.pathExtension.lowercased()),
             folders: folders, dateAdded: Date())
         item.basename = base
+        item.importFolders = folders
 
         // Sidecar tags beat everything — they're the on-disk source of truth. Beside the
         // file first, then the user-picked sidecar folder (Settings › Metadata Location).
@@ -1326,7 +1354,8 @@ final class LibraryStore {
         // In-place metadata: user-visible edits land beside the file too. Bookmark
         // refreshes route through here as well — don't touch the disk for those.
         if old.title != item.title || old.artist != item.artist || old.liked != item.liked
-            || old.album != item.album {
+            || old.album != item.album || old.trackNumber != item.trackNumber
+            || old.discNumber != item.discNumber || old.frozenFields != item.frozenFields {
             writeTagsSidecar(item)
         }
     }
@@ -1419,7 +1448,7 @@ final class LibraryStore {
     /// Albums (grouped by `albumKey` — album tag, folder name as fallback) ranked by total
     /// plays. Metadata-first: no disk paths reach the UI.
     /// ponytail: rescans on every call; it's a personal library and Home renders on appear.
-    func mostPlayedAlbums(limit: Int = 6) -> [(name: String, plays: Int)] {
+    func mostPlayedAlbums(limit: Int = 6) -> [(key: String, name: String, plays: Int)] {
         Self.rankAlbums(items, limit: limit)
     }
 
@@ -1427,9 +1456,10 @@ final class LibraryStore {
     /// a `Dictionary`, so two albums on the same play count could swap the #1 spot between
     /// renders — a grouping has no order to inherit. Static and pure so a test can rank a
     /// hand-built array; `items` is `private(set)`.
-    static func rankAlbums(_ items: [LibraryItem], limit: Int = 6) -> [(name: String, plays: Int)] {
+    static func rankAlbums(_ items: [LibraryItem], limit: Int = 6)
+        -> [(key: String, name: String, plays: Int)] {
         Dictionary(grouping: items.filter { !$0.albumKey.isEmpty }, by: \.albumKey)
-            .map { (name: $0.key,
+            .map { (key: $0.key, name: LibraryItem.albumName(ofKey: $0.key),
                     plays: $0.value.reduce(0) { $0 + $1.playCount },
                     last: $0.value.compactMap(\.lastPlayed).max()) }
             .filter { $0.plays > 0 }
@@ -1440,7 +1470,7 @@ final class LibraryStore {
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
             .prefix(limit)
-            .map { (name: $0.name, plays: $0.plays) }
+            .map { (key: $0.key, name: $0.name, plays: $0.plays) }
     }
 
     /// Folders to SHOW while browsing: user-created only. Imported source trees stay internal

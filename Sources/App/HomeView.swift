@@ -345,12 +345,12 @@ struct HomeView: View {
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: cols),
                           spacing: 6) {
-                    ForEach(albums, id: \.name) { album in
-                        Button { path.append(AlbumRef(name: album.name)) } label: {
-                            albumCover(album.name)
+                    ForEach(albums, id: \.key) { album in
+                        Button { path.append(AlbumRef(name: album.key)) } label: {
+                            albumCover(album.key)
                         }
                         .buttonStyle(.plain)
-                        .contextMenu { albumMenu(album.name) }
+                        .contextMenu { albumMenu(album.key) }
                     }
                 }
             }

@@ -65,14 +65,21 @@ struct MetadataScraper {
         return UIImage(data: img)
     }
 
+    /// A MusicBrainz `artist-credit` list as one name: each credited name followed by its
+    /// `joinphrase` (" & ", " feat. "), as MusicBrainz prints it.
+    static func artistCredit(_ credit: Any?) -> String {
+        (credit as? [[String: Any]])?.map {
+            ($0["name"] as? String ?? "") + ($0["joinphrase"] as? String ?? "")
+        }.joined() ?? ""
+    }
+
     /// Pure: MusicBrainz recording-search JSON -> top hit. Nil when there are no recordings.
     /// ponytail: JSONSerialization dictionary-walk, not a Codable model — one shape, one caller.
     static func parse(_ data: Data) -> Parsed? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rec = (root["recordings"] as? [[String: Any]])?.first else { return nil }
         let title = rec["title"] as? String ?? ""
-        let artist = (rec["artist-credit"] as? [[String: Any]])?
-            .compactMap { $0["name"] as? String }.joined() ?? ""
+        let artist = artistCredit(rec["artist-credit"])
         let release = (rec["releases"] as? [[String: Any]])?.first
         return Parsed(title: title, artist: artist,
                       album: release?["title"] as? String,
@@ -123,8 +130,7 @@ struct MetadataScraper {
               let releases = root["releases"] as? [[String: Any]] else { return [] }
         return releases.compactMap { r in
             guard let id = r["id"] as? String, let title = r["title"] as? String else { return nil }
-            let artist = (r["artist-credit"] as? [[String: Any]])?
-                .compactMap { $0["name"] as? String }.joined() ?? ""
+            let artist = artistCredit(r["artist-credit"])
             let year = (r["date"] as? String).map { String($0.prefix(4)) }
             let count = (r["track-count"] as? Int)
                 ?? (r["media"] as? [[String: Any]])?.reduce(0) { $0 + (($1["track-count"] as? Int) ?? 0) }

@@ -226,9 +226,9 @@ final class DeviceVerifyTests: XCTestCase {
         }
         // Albums are metadata-keyed now (albumKey: tag, else containing folder name) — scope
         // to albums whose tracks live under this test's unique root.
-        func myAlbums() -> [(name: String, plays: Int)] {
+        func myAlbums() -> [(key: String, name: String, plays: Int)] {
             store.mostPlayedAlbums(limit: 50).filter { a in
-                store.items.contains { $0.folders.first == rootName && $0.albumKey == a.name }
+                store.items.contains { $0.folders.first == rootName && $0.albumKey == a.key }
             }
         }
 

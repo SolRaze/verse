@@ -206,12 +206,12 @@ enum PlaylistFetcher {
         let feedURL = URL(string: "https://www.youtube.com/feeds/videos.xml?channel_id=\(channelID)")!
         let xml = try await htmlString(feedURL)
 
-        let channelName = capture(#"<title>([^<]+)</title>"#, in: xml) ?? "Channel"
+        let channelName = capture(#"<title>([^<]+)</title>"#, in: xml).map(xmlText) ?? "Channel"
         let entries: [RemotePlaylist.Entry] = xml.components(separatedBy: "<entry>").dropFirst().compactMap { block in
             guard let id = capture(#"<yt:videoId>([^<]+)</yt:videoId>"#, in: block),
                   let title = capture(#"<title>([^<]+)</title>"#, in: block),
                   let url = URL(string: "https://www.youtube.com/watch?v=\(id)") else { return nil }
-            return .init(title: title, artist: channelName, watchURL: url)
+            return .init(title: xmlText(title), artist: channelName, watchURL: url)
         }
         guard !entries.isEmpty else { throw FetchError.parseFailed("YouTube channel feed") }
         return RemotePlaylist(title: channelName, kind: .youtubeChannel,
@@ -338,6 +338,34 @@ enum PlaylistFetcher {
         guard let dict = any as? [String: Any] else { return nil }
         if let simple = dict["simpleText"] as? String { return simple }
         return ((dict["runs"] as? [[String: Any]])?.first?["text"]) as? String
+    }
+
+    /// Feed text with XML's escapes undone: the five named ones and numeric `&#38;` / `&#x26;`.
+    static func xmlText(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        var out = "", rest = Substring(s)
+        while let amp = rest.firstIndex(of: "&") {
+            out += rest[..<amp]
+            let tail = rest[amp...]
+            guard let semi = tail.firstIndex(of: ";"), tail.distance(from: amp, to: semi) <= 10 else {
+                out += "&"; rest = rest[rest.index(after: amp)...]; continue
+            }
+            let name = tail[tail.index(after: amp)..<semi]
+            let named = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'"]
+            var decoded = named[String(name)]
+            if decoded == nil, name.hasPrefix("#") {
+                let digits = name.dropFirst()
+                let code = digits.lowercased().hasPrefix("x") ? UInt32(digits.dropFirst(), radix: 16)
+                                                               : UInt32(digits)
+                decoded = code.flatMap { Unicode.Scalar($0) }.map { String(Character($0)) }
+            }
+            if let decoded {
+                out += decoded; rest = rest[rest.index(after: semi)...]
+            } else {
+                out += "&"; rest = rest[rest.index(after: amp)...]
+            }
+        }
+        return out + rest
     }
 
     private static func capture(_ pattern: String, in text: String) -> String? {

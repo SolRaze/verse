@@ -188,6 +188,23 @@ final class SidecarTests: XCTestCase {
         XCTAssertEqual(tagsA.title, "Only A")
     }
 
+    /// A track number set in the app reaches the sidecar beside the file.
+    func testTrackNumberReachesTheSidecar() throws {
+        let root = try tempDir("NumberSidecar")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("not really audio".utf8).write(to: root.appendingPathComponent("Nobody - Numbered.mp3"))
+        let store = LibraryStore()
+        let rootName = root.lastPathComponent
+        defer { store.removeFolder([rootName]); store.flush() }
+
+        store.add(pickedURLs: [root])
+        let item = try XCTUnwrap(store.items.first { $0.folders == [rootName] })
+        store.edit(item.id) { $0.trackNumber = 7 }
+        let tags = try JSONDecoder().decode(SidecarTags.self, from: Data(contentsOf:
+            root.appendingPathComponent("Nobody - Numbered.verse.json")))
+        XCTAssertEqual(tags.trackNumber, 7)
+    }
+
     /// An old sidecar has no `frozenFields` key at all; it must still decode, with nothing frozen.
     func testSidecarWithoutFrozenFieldsDecodes() throws {
         let json = #"{"title":"T","artist":"A"}"#

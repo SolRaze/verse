@@ -493,11 +493,7 @@ final class Coordinator {
                                title: String) {
         Task {
             // Real duration → LRCLIB's exact /api/get match beats fuzzy search (plan phase 1).
-            var duration: TimeInterval?
-            if let mediaURL {
-                duration = try? await AVURLAsset(url: mediaURL).load(.duration).seconds
-                if duration?.isFinite != true { duration = nil }
-            }
+            let duration = await LyricsResolver.mediaDuration(mediaURL)
             let lyrics = await LyricsResolver.resolve(
                 mediaURL: mediaURL, title: title, artist: item.artist,
                 duration: duration, cacheKey: item.id.uuidString)

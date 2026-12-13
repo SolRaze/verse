@@ -27,4 +27,24 @@ struct StoreKeyTests {
         #expect(a != b)
         #expect(LibraryStore.sidecarBase(in: dir, folders: [], name: "Loose").path == "/sidecars/Loose")
     }
+
+    @Test func albumsWithOneNameInTwoFoldersStayApart() {
+        func track(_ folders: [String]) -> Verse.LibraryItem {
+            var t = Verse.LibraryItem(title: "t", artist: "a", source: .file(bookmark: Data()),
+                                      isVideo: false)
+            t.album = "Greatest Hits"
+            t.importFolders = folders
+            return t
+        }
+        let one = track(["Music", "Band One", "Greatest Hits"])
+        let two = track(["Music", "Band Two", "Greatest Hits"])
+        let disc2 = track(["Music", "Band One", "Greatest Hits", "Disc 2"])
+        #expect(one.albumKey != two.albumKey)
+        #expect(one.albumKey == disc2.albumKey)
+        #expect(Verse.LibraryItem.albumName(ofKey: one.albumKey) == "Greatest Hits")
+        #expect(Verse.LibraryItem.albumName(ofKey: "Plain Artist") == "Plain Artist")
+        var moved = one
+        moved.folders = ["Playlists", "Road Trip"]
+        #expect(moved.albumKey == one.albumKey)   // an in-app move keeps the album
+    }
 }
