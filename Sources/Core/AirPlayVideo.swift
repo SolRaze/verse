@@ -25,6 +25,10 @@ final class AirPlayVideoPlayer {
     /// SponsorBlock segments for the current item; entering one seeks past it.
     var skipSegments: [(start: TimeInterval, end: TimeInterval)] = []
 
+    /// Fired when the video plays to its end, so the queue moves on.
+    var onFinished: (() -> Void)?
+    private var endObserver: (any NSObjectProtocol)?
+
     private var observation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
     private var timeObserver: Any?
@@ -56,11 +60,27 @@ final class AirPlayVideoPlayer {
 
     func load(url: URL) {
         try? AVAudioSession.sharedInstance().setActive(true)
-        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        let item = AVPlayerItem(url: url)
+        observeEnd(of: item)
+        player.replaceCurrentItem(with: item)
         player.play()
     }
 
-    func stop() { player.replaceCurrentItem(with: nil) }
+    func stop() {
+        observeEnd(of: nil)
+        player.replaceCurrentItem(with: nil)
+    }
+
+    private func observeEnd(of item: AVPlayerItem?) {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = item.map {
+            NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification, object: $0, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onFinished?() }
+            }
+        }
+    }
 
     /// Containers AVPlayer handles natively, i.e. the ones that can AirPlay to the car.
     static func canAirPlay(_ url: URL) -> Bool {

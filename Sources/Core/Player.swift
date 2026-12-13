@@ -64,17 +64,27 @@ final class Player: NSObject {
 
     private let vlc = VLCMediaPlayer()
     @ObservationIgnored private lazy var nowPlaying = NowPlaying(commands: .init(
-        play: { [weak self] in self?.play() },
-        pause: { [weak self] in self?.pause() },
-        next: { [weak self] in self?.onNext?() },
-        previous: { [weak self] in self?.onPrevious?() },
+        play: { [weak self] in self?.target.play() },
+        pause: { [weak self] in self?.target.pause() },
+        toggle: { [weak self] in self?.target.toggle() },
+        next: { [weak self] in self?.target.nextTrack() },
+        previous: { [weak self] in self?.target.previousTrack() },
         seek: { [weak self] t in self?.seek(to: t) }))
+
+    /// Where lock screen, car and headphone buttons go. The coordinator sets itself, so they
+    /// reach whichever engine is live; nil drives this player.
+    weak var remote: (any PlaybackControlling)?
+    private var target: any PlaybackControlling { remote ?? self }
 
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
     /// Fired when a track ends on its own (distinct from a manual next), so the queue can honor
     /// repeat-one.
     var onFinished: (() -> Void)?
+    /// Fired when VLC cannot open or keep playing the media.
+    var onFailed: (() -> Void)?
+    /// Fired on every play, so a track loaded paused can fetch what it skipped.
+    var onPlay: (() -> Void)?
 
     override init() {
         super.init()
@@ -93,6 +103,18 @@ final class Player: NSObject {
                 .map(AVAudioSession.InterruptionOptions.init) ?? []
             if opts.contains(.shouldResume) {
                 MainActor.assumeIsolated { self?.resumePlaybackIfNeeded() }
+            }
+        }
+        // Headphones or a car unplugged: pause rather than go on from the speaker.
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable
+            else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.intendedPlaying else { return }
+                self.pause()
             }
         }
     }
@@ -132,6 +154,10 @@ final class Player: NSObject {
         stop()
         current = item
         self.lyrics = lyrics
+        // The last track's time must not be saved under this one before VLC's first tick.
+        position = 0
+        positionDate = Date()
+        duration = 0
 
         lastResumeWrite = 0
         sponsorBlockEnabled = UserDefaults.standard.bool(forKey: Pref.sponsorBlock)
@@ -176,7 +202,7 @@ final class Player: NSObject {
             artwork: current?.artwork)
     }
 
-    func play() { intendedPlaying = true; try? activateAudioSession(); vlc.play() }
+    func play() { intendedPlaying = true; try? activateAudioSession(); vlc.play(); onPlay?() }
     func pause() { intendedPlaying = false; writeResumePosition(); vlc.pause() }
 
     func stop() {
@@ -245,6 +271,10 @@ extension Player: VLCMediaPlayerDelegate {
                 // Ran to the end: foreground must not replay it. The next track's load sets it again.
                 intendedPlaying = false
                 onFinished?()
+            } else if vlc.state == .error {
+                // Dead stream or unreadable file: foreground must not retry it either.
+                intendedPlaying = false
+                onFailed?()
             }
         }
     }

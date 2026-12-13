@@ -33,6 +33,12 @@ final class Coordinator {
     /// Restored when shuffle turns off.
     private var originalQueue: [LibraryItem] = []
 
+    /// The start in flight. A newer start cancels it, so a slow lookup can't replace the track
+    /// picked after it.
+    private var startTask: Task<Void, Never>?
+    /// The restored track's lyrics and cover, fetched on its first play.
+    private var pendingExtras: (() -> Void)?
+
     /// Player burger "View Track" / "View Artist": lands in the Library stack. RootView flips
     /// the tab, LibraryView pushes the destination and clears this.
     enum DeepLink: Equatable { case folder([String]), artist(String), album(String) }
@@ -208,10 +214,23 @@ final class Coordinator {
                 primeRestored()
             }
         }
-        PlaybackBridge.shared.controls = player
+        // Widget and remote buttons come here, so they reach whichever engine is live.
+        PlaybackBridge.shared.controls = self
+        player.remote = self
         player.onNext = { [weak self] in self?.advance(auto: false) }
         player.onPrevious = { [weak self] in self?.step(-1) }
         player.onFinished = { [weak self] in self?.advance(auto: true) }
+        airPlayer.onFinished = { [weak self] in self?.advance(auto: true) }
+        player.onPlay = { [weak self] in
+            self?.pendingExtras?()
+            self?.pendingExtras = nil
+        }
+        player.onFailed = { [weak self] in
+            guard let self else { return }
+            lastError = "\(nowTitle.isEmpty ? "This track" : nowTitle) could not be played."
+            // On to the next track, without wrapping: a queue of dead streams must not loop.
+            step(1)
+        }
     }
 
     /// Launch restore: show the last-playing track in the mini-player and load it paused at its
@@ -225,13 +244,15 @@ final class Coordinator {
         nowArtist = item.artist
         guard case .file = item.source, let url = library.resolveURL(item) else { return }
         engine = .vlc
-        // No artwork here: image(for:) decodes a 600px jpeg on the main actor, and this runs
-        // during cold start. `resolveExtras` is not on this path (nothing is playing yet), so the
-        // cover arrives when the first real play does.
+        // No artwork or lyrics here: image(for:) decodes a 600px jpeg on the main actor, and this
+        // runs during cold start. Both are fetched on the first play, from any button.
         player.load(Player.Item(url: url, title: item.title, artist: item.artist,
                                 album: item.album,
                                 scoped: true, resumeKey: item.id.uuidString),
                     lyrics: nil, autoplay: false, resumeToSaved: true)
+        pendingExtras = { [weak self] in
+            self?.resolveExtras(for: item, mediaURL: url, playbackURL: url, title: item.title)
+        }
     }
 
     func toggleShuffle() {
@@ -265,25 +286,25 @@ final class Coordinator {
     /// always moves forward. Both wrap when repeat-all is on.
     private func advance(auto: Bool) {
         if auto, repeatMode == .one {
-            Task { await start(queue[queueIndex]) }   // replay the same track
+            begin(queue[queueIndex])   // replay the same track
             return
         }
         let next = queueIndex + 1
         if queue.indices.contains(next) {
             queueIndex = next
-            Task { await start(queue[next]) }
+            begin(queue[next])
         } else if repeatMode == .all, !queue.isEmpty {
             queueIndex = 0
-            Task { await start(queue[0]) }
+            begin(queue[0])
         }
     }
 
     /// `resume: true` continues from the track's saved position (the album/launch Resume actions);
     /// a normal tap leaves it false and starts from the beginning.
     func play(_ item: LibraryItem, in allItems: [LibraryItem], resume: Bool = false) {
-        queue = allItems
+        replaceQueue(allItems)
         queueIndex = allItems.firstIndex(of: item) ?? 0
-        Task { await start(item, resume: resume) }
+        begin(item, resume: resume)
     }
 
     /// Play a remote playlist from `index`. Every entry becomes a queue item: downloaded ones
@@ -291,19 +312,32 @@ final class Coordinator {
     /// YouTube search at play time (the `verse-search:` URL below).
     func play(_ playlist: RemotePlaylist, at index: Int) {
         let video = playlist.kind == .youtubeChannel
-        queue = playlist.entries.map { entry in
+        replaceQueue(playlist.entries.map { entry in
             if let local = PlaylistMatcher.match(entry, in: library.items) { return local }
             let url = entry.watchURL
                 ?? URL(string: "verse-search:?q=\(q(entry.artist + " " + entry.title))")!
             return LibraryItem(title: entry.title, artist: entry.artist,
                                source: .youtube(watchURL: url), isVideo: video)
-        }
+        })
         guard !queue.isEmpty else { return }   // empty playlist: queue[-1] would crash
         queueIndex = min(index, queue.count - 1)
-        Task { await start(queue[queueIndex]) }
+        begin(queue[queueIndex])
     }
 
     func skip(_ delta: Int) { step(delta) }
+
+    /// A new queue starts unshuffled: the shuffle state of the one before does not carry over.
+    private func replaceQueue(_ items: [LibraryItem]) {
+        queue = items
+        isShuffled = false
+        originalQueue = []
+    }
+
+    private func begin(_ item: LibraryItem, resume: Bool = false) {
+        startTask?.cancel()
+        pendingExtras = nil
+        startTask = Task { await start(item, resume: resume) }
+    }
 
     /// A file handed over by Files or a share sheet ("Open in Verse"). Media is imported and
     /// played. A loose `.lrc` goes to the one track its filename names (SPEC §3); with no match
@@ -370,22 +404,24 @@ final class Coordinator {
         let next = queueIndex + delta
         guard queue.indices.contains(next) else { return }
         queueIndex = next
-        Task { await start(queue[next]) }
+        begin(queue[next])
     }
 
     func jumpTo(_ item: LibraryItem) {
         guard let i = queue.firstIndex(of: item) else { return }
         queueIndex = i
-        Task { await start(item) }
+        begin(item)
     }
 
     private func start(_ item: LibraryItem, resume: Bool = false) async {
         busy = true
-        lastError = nil
+        // `lastError` is left alone: a message set just before (a dead stream, launch) stays
+        // until its alert is dismissed.
         nowTitle = item.title
         nowArtist = item.artist
         library.recordPlay(item)
-        defer { busy = false }
+        // A cancelled start leaves `busy` to the start that replaced it.
+        defer { if !Task.isCancelled { busy = false } }
 
         do {
             switch item.source {
@@ -394,9 +430,11 @@ final class Coordinator {
                     let terms = URLComponents(url: watchURL, resolvingAgainstBaseURL: false)?
                         .queryItems?.first(where: { $0.name == "q" })?.value ?? item.title
                     watchURL = try await PlaylistFetcher.youtubeSearch(terms)
+                    try Task.checkCancellation()
                 }
                 if item.isVideo {
                     let ex = try await YouTubeSource.extract(watchURL: watchURL, audioOnly: false)
+                    try Task.checkCancellation()
                     upgradePlaceholderTitle(item, from: ex)
                     engine = .airplay
                     player.stop()
@@ -405,6 +443,7 @@ final class Coordinator {
                 } else {
                     // Music: audio-only stream through VLC = lyrics + CarPlay + Live Activity.
                     let ex = try await YouTubeSource.extract(watchURL: watchURL, audioOnly: true)
+                    try Task.checkCancellation()
                     engine = .vlc
                     airPlayer.stop()
                     player.load(
@@ -442,6 +481,7 @@ final class Coordinator {
             }
             showPlayer = true
         } catch {
+            guard !Task.isCancelled else { return }
             lastError = error.localizedDescription
         }
     }
@@ -498,4 +538,12 @@ final class Coordinator {
                                    with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
     }
+}
+
+extension Coordinator: PlaybackControlling {
+    func play() { engine == .airplay ? airPlayer.player.play() : player.play() }
+    func pause() { engine == .airplay ? airPlayer.player.pause() : player.pause() }
+    func toggle() { togglePlayback() }
+    func nextTrack() { advance(auto: false) }
+    func previousTrack() { step(-1) }
 }

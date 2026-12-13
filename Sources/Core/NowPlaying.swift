@@ -26,6 +26,7 @@ final class NowPlaying {
     struct Commands {
         var play: () -> Void
         var pause: () -> Void
+        var toggle: () -> Void
         var next: () -> Void
         var previous: () -> Void
         var seek: (TimeInterval) -> Void
@@ -64,9 +65,7 @@ final class NowPlaying {
         let rc = MPRemoteCommandCenter.shared()
         rc.playCommand.addTarget { _ in commands.play(); return .success }
         rc.pauseCommand.addTarget { _ in commands.pause(); return .success }
-        rc.togglePlayPauseCommand.addTarget { [weak self] _ in
-            (self?.isPlaying ?? false) ? commands.pause() : commands.play(); return .success
-        }
+        rc.togglePlayPauseCommand.addTarget { _ in commands.toggle(); return .success }
         rc.nextTrackCommand.addTarget { _ in commands.next(); return .success }
         rc.previousTrackCommand.addTarget { _ in commands.previous(); return .success }
         rc.changePlaybackPositionCommand.addTarget { event in

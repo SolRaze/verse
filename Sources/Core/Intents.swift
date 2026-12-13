@@ -6,6 +6,8 @@ import AppIntents
 /// process the bridge is empty and these are no-ops, which is fine: they never run there.
 @MainActor
 protocol PlaybackControlling: AnyObject {
+    func play()
+    func pause()
     func toggle()
     func nextTrack()
     func previousTrack()
