@@ -146,6 +146,7 @@ struct SettingsView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(Coordinator.self) private var coordinator
     @State private var cachesCleared = false
+    @State private var addingDemo = false
     @State private var wipAlert: String?
     @State private var backup: ExportedFile?
 
@@ -287,6 +288,27 @@ struct SettingsView: View {
                     Text("Storage")
                 } footer: {
                     Text("Clear Caches drops cached lyrics, artwork and waveforms — including remembered \"nothing found\" results. Covers and lyrics you picked by hand are kept. Export Library Backup shares one JSON with the whole library, playlists and folders (covers YouTube items, which have no files to carry sidecars).")
+                }
+
+                Section {
+                    if library.hasDemoAlbums {
+                        Button("Remove Demo Albums", role: .destructive) {
+                            library.removeDemoAlbums()
+                        }
+                    } else {
+                        Button(addingDemo ? "Adding Demo Albums…" : "Add Demo Albums") {
+                            addingDemo = true
+                            Task {
+                                await library.addDemoAlbums()
+                                addingDemo = false
+                            }
+                        }
+                        .disabled(addingDemo)
+                    }
+                } header: {
+                    Text("Demo")
+                } footer: {
+                    Text("Three short albums of test tones with synced lyrics, one timed word by word, for trying the player without your own music. They ship inside the app; nothing is downloaded.")
                 }
 
                 // Faded skeletons for what's planned — tap says so. Same planned list.

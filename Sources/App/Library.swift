@@ -1146,6 +1146,53 @@ final class LibraryStore {
         artworkVersion += 1
     }
 
+    // MARK: - Demo albums
+
+    /// Where the bundled demo albums are copied before import: app storage, out of the Files app.
+    private static let demoDir = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Verse Demo Albums", isDirectory: true)
+
+    /// True while the demo copy is on disk; Remove deletes it.
+    private(set) var hasDemoAlbums =
+        FileManager.default.fileExists(atPath: LibraryStore.demoDir.path)
+
+    /// Imports the bundled demo albums (made by `Tools/demoalbums.py`): test tones, lyrics
+    /// beside each file, one album timed word by word. Each album's `cover.png` becomes its
+    /// tracks' cover.
+    func addDemoAlbums() async {
+        let demoDir = Self.demoDir
+        guard let bundled = Bundle.main.url(forResource: "DemoAlbums", withExtension: nil)
+        else { return }
+        let fm = FileManager.default
+        try? fm.removeItem(at: demoDir)
+        try? fm.createDirectory(at: demoDir.deletingLastPathComponent(),
+                                withIntermediateDirectories: true)
+        guard (try? fm.copyItem(at: bundled, to: demoDir)) != nil else { return }
+        hasDemoAlbums = true
+        await add(pickedURLs: [demoDir])
+        let key = rootKey(for: demoDir)
+        for item in items where item.folders.first == key {
+            guard let url = resolveURL(item),
+                  let cover = UIImage(contentsOfFile: url.deletingLastPathComponent()
+                      .appendingPathComponent("cover.png").path) else { continue }
+            Artwork.keep(image: cover, key: item.id.uuidString)
+        }
+        artworkVersion += 1
+    }
+
+    /// Removes the demo tracks, their covers and the copied files.
+    func removeDemoAlbums() {
+        let key = rootKey(for: Self.demoDir)
+        for item in items where item.folders.first == key {
+            Artwork.invalidate(key: item.id.uuidString)
+        }
+        removeImportedRoot(key)
+        try? FileManager.default.removeItem(at: Self.demoDir)
+        hasDemoAlbums = false
+        artworkVersion += 1
+    }
+
     /// The key a picked folder imports under (`folders.first` of its items, `rootBookmarks` key).
     /// The same folder picked again keeps its key, found by where its bookmark resolves; another
     /// folder with a name already in use gets a number, so it never replaces the first.

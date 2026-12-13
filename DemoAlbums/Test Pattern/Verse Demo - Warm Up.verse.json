@@ -1,0 +1,14 @@
+{
+  "title": "Warm Up",
+  "artist": "Verse Demo",
+  "album": "Test Pattern",
+  "trackNumber": 1,
+  "frozenFields": [
+    "title",
+    "artist",
+    "album",
+    "trackNumber",
+    "artwork",
+    "lyrics"
+  ]
+}

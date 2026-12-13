@@ -1,0 +1,14 @@
+{
+  "title": "Step Through",
+  "artist": "Verse Demo",
+  "album": "Word by Word",
+  "trackNumber": 2,
+  "frozenFields": [
+    "title",
+    "artist",
+    "album",
+    "trackNumber",
+    "artwork",
+    "lyrics"
+  ]
+}
