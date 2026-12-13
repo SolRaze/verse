@@ -194,6 +194,8 @@ final class Coordinator {
 
     init(library: LibraryStore) {
         self.library = library
+        // The stores are built before this, so any file they had to set aside is known here.
+        lastError = StoreFile.setAsideMessage
         // A queue file in an older shape fails to decode and starts empty.
         if let data = try? Data(contentsOf: queueFile),
            let saved = try? JSONDecoder().decode(SavedQueue.self, from: data) {

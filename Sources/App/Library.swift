@@ -197,6 +197,40 @@ struct LocalPlaylist: Codable, Identifiable, Hashable {
     var itemIDs: [UUID] = []
 }
 
+/// Reads the app's Codable JSON files (library, folders, roots, playlists). A missing file is a
+/// fresh start. A file that is there but does not read or decode is renamed aside to
+/// `<name>.unreadable-<unix time>.json` before anything can save over it, and its new name is
+/// kept in `setAside` so launch can say where it went.
+@MainActor
+enum StoreFile {
+    private(set) static var setAside: [String] = []
+
+    static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        if let data = try? Data(contentsOf: url),
+           let value = try? JSONDecoder().decode(T.self, from: data) {
+            return value
+        }
+        let aside = url.deletingLastPathComponent().appendingPathComponent(
+            url.deletingPathExtension().lastPathComponent
+                + ".unreadable-\(Int(Date().timeIntervalSince1970)).json")
+        // If the move fails too, the name is still reported: the file is then left in place.
+        try? fm.moveItem(at: url, to: aside)
+        setAside.append(fm.fileExists(atPath: aside.path) ? aside.lastPathComponent
+                                                           : url.lastPathComponent)
+        return nil
+    }
+
+    /// The launch alert's text, nil when every file loaded.
+    static var setAsideMessage: String? {
+        guard !setAside.isEmpty else { return nil }
+        return "Some saved data could not be read and was set aside in Verse's folder in Files: "
+            + setAside.joined(separator: ", ")
+            + ". To try one again, rename it back to the name before \".unreadable\"."
+    }
+}
+
 /// ponytail: whole library is one Codable array in one JSON file. Personal library, fits in
 /// memory; SwiftData when it doesn't.
 /// File-manager sort options, applied to the items within a folder. Folders always sort by name.
@@ -242,22 +276,10 @@ final class LibraryStore {
     private(set) var localPlaylists: [LocalPlaylist] = []
 
     init() {
-        if let data = try? Data(contentsOf: file),
-           let saved = try? JSONDecoder().decode([LibraryItem].self, from: data) {
-            items = saved
-        }
-        if let data = try? Data(contentsOf: foldersFile),
-           let saved = try? JSONDecoder().decode([[String]].self, from: data) {
-            customFolders = saved
-        }
-        if let data = try? Data(contentsOf: rootsFile),
-           let saved = try? JSONDecoder().decode([String: Data].self, from: data) {
-            rootBookmarks = saved
-        }
-        if let data = try? Data(contentsOf: localPlaylistsFile),
-           let saved = try? JSONDecoder().decode([LocalPlaylist].self, from: data) {
-            localPlaylists = saved
-        }
+        items = StoreFile.load([LibraryItem].self, from: file) ?? []
+        customFolders = StoreFile.load([[String]].self, from: foldersFile) ?? []
+        rootBookmarks = StoreFile.load([String: Data].self, from: rootsFile) ?? [:]
+        localPlaylists = StoreFile.load([LocalPlaylist].self, from: localPlaylistsFile) ?? []
         if let raw = UserDefaults.standard.string(forKey: "sortField"),
            let f = SortField(rawValue: raw) { sortField = f }
         sortAscending = UserDefaults.standard.object(forKey: "sortAsc") as? Bool ?? true
@@ -479,11 +501,12 @@ final class LibraryStore {
             defer { if scoped { root.stopAccessingSecurityScopedResource() } }
             let isDir = (try? root.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
             if isDir {
+                let key = rootKey(for: root)
                 // Keep write access to the tree — sidecar tags/lyrics land beside the files.
-                if let bm = try? root.bookmarkData(options: .minimalBookmark) {
-                    rootBookmarks[root.lastPathComponent] = bm
+                if importFolder(root, key: key),
+                   let bm = try? root.bookmarkData(options: .minimalBookmark) {
+                    rootBookmarks[key] = bm
                 }
-                importFolder(root)
             }
         }
         save()
@@ -717,7 +740,7 @@ final class LibraryStore {
     private func fetchSingle(_ item: LibraryItem, wantTags: Bool, wantArt: Bool,
                              force: Bool, label: String) async -> FetchOutcome {
         guard let url = resolveURL(item) else { return .skip }
-        var current = items.first { $0.id == item.id } ?? item
+        let current = items.first { $0.id == item.id } ?? item
         rescanStatus = "\(label) · \(current.title)"
         if force, wantArt, !Artwork.hasArt(for: item.id.uuidString) {
             Artwork.invalidate(key: item.id.uuidString)
@@ -728,20 +751,24 @@ final class LibraryStore {
         guard let found = await MetadataScraper.lookup(
                   title: current.title, artist: current.artist,
                   filename: url.deletingPathExtension().lastPathComponent) else { return .miss }
+        // The lookup waited on the network: write the found fields onto the item as it is now,
+        // so a play, like or edit made meanwhile is kept.
         if wantTags {
-            // #6c: a hand-edited field is never overwritten, even by an explicit Fetch.
-            if current.artist.isEmpty, !found.artist.isEmpty, !current.isFrozen(.artist) {
-                current.artist = found.artist
-            }
-            if current.album.isEmpty, let a = found.album, !a.isEmpty, !current.isFrozen(.album) {
-                current.album = a
+            edit(item.id) { live in
+                // #6c: a hand-edited field is never overwritten, even by an explicit Fetch.
+                if live.artist.isEmpty, !found.artist.isEmpty, !live.isFrozen(.artist) {
+                    live.artist = found.artist
+                }
+                if live.album.isEmpty, let a = found.album, !a.isEmpty, !live.isFrozen(.album) {
+                    live.album = a
+                }
             }
         }
-        if needArt, !current.isFrozen(.artwork), let cover = found.coverImage {
+        let live = items.first { $0.id == item.id } ?? current
+        if needArt, !live.isFrozen(.artwork), let cover = found.coverImage {
             Artwork.invalidate(key: item.id.uuidString)
             Artwork.store(image: cover, key: item.id.uuidString)
         }
-        update(current)
         return .hit
     }
 
@@ -979,14 +1006,48 @@ final class LibraryStore {
         return (url, { url.stopAccessingSecurityScopedResource() })
     }
 
-    /// Where a sidecar for `media` lives: user-picked folder (flat, filename-keyed) or beside
-    /// the file. Returns the base URL (no extension) + a scope release.
-    private func sidecarBase(for media: URL) -> (base: URL, release: () -> Void)? {
-        if let (dir, release) = customSidecarDir() {
-            return (dir.appendingPathComponent(media.deletingPathExtension().lastPathComponent),
-                    release)
+    /// Where a sidecar for `media` lives in the user-picked folder: `folders` (the root key and
+    /// the folders under it) then the file name, so two albums' `01 Intro` keep separate files.
+    /// `flat` is the older one-level spot, read when the keyed one is absent. Returns the base
+    /// URLs (no extension) + a scope release; nil = beside the file, with the caller's own scope.
+    private func sidecarBase(for media: URL, folders: [String])
+        -> (base: URL, flat: URL, release: () -> Void)? {
+        guard let (dir, release) = customSidecarDir() else { return nil }
+        let name = media.deletingPathExtension().lastPathComponent
+        return (Self.sidecarBase(in: dir, folders: folders, name: name),
+                dir.appendingPathComponent(name), release)
+    }
+
+    static func sidecarBase(in dir: URL, folders: [String], name: String) -> URL {
+        folders.reduce(dir) { $0.appendingPathComponent($1, isDirectory: true) }
+            .appendingPathComponent(name)
+    }
+
+    /// `[root key] + folders` from the imported root down to the file's folder, read from where
+    /// the file is on disk, so an in-app move does not change it. The deepest root holding the
+    /// file wins; empty for a file outside every root.
+    private func diskFolders(of media: URL) -> [String] {
+        let path = media.resolvingSymlinksInPath().path
+        var best: (key: String, root: String)?
+        for (key, bm) in rootBookmarks {
+            var stale = false
+            guard let url = try? URL(resolvingBookmarkData: bm, bookmarkDataIsStale: &stale)
+            else { continue }
+            let root = url.resolvingSymlinksInPath().path
+            if path.hasPrefix(root + "/"), root.count > (best?.root.count ?? -1) {
+                best = (key, root)
+            }
         }
-        return nil  // caller falls back to beside-the-file with its own scope
+        guard let best else { return [] }
+        let rel = path.dropFirst(best.root.count + 1).split(separator: "/").map(String.init)
+        return [best.key] + rel.dropLast()
+    }
+
+    /// Writes `data` at `url` in the picked folder, making the folders on the way.
+    private func writeSidecar(_ data: Data, to url: URL) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 
     /// One-file library backup (items + folders + playlists) for the share sheet — covers
@@ -1031,11 +1092,46 @@ final class LibraryStore {
         artworkVersion += 1
     }
 
-    private func importFolder(_ root: URL) {
-        let rootName = root.lastPathComponent
-        // Everything under this root replaces a prior import of the same top folder — but a
+    /// The key a picked folder imports under (`folders.first` of its items, `rootBookmarks` key).
+    /// The same folder picked again keeps its key, found by where its bookmark resolves; another
+    /// folder with a name already in use gets a number, so it never replaces the first.
+    private func rootKey(for root: URL) -> String {
+        var paths: [String: String] = [:]
+        for (key, bm) in rootBookmarks {
+            var stale = false
+            if let url = try? URL(resolvingBookmarkData: bm, bookmarkDataIsStale: &stale) {
+                paths[key] = url.resolvingSymlinksInPath().path
+            }
+        }
+        return Self.rootKey(name: root.lastPathComponent, path: root.resolvingSymlinksInPath().path,
+                            known: paths, taken: Set(rootBookmarks.keys))
+    }
+
+    /// `known` maps a key to the folder path its bookmark resolves to now. A key in `taken`
+    /// whose bookmark does not resolve counts as another folder.
+    static func rootKey(name: String, path: String, known: [String: String],
+                        taken: Set<String>) -> String {
+        if let same = known.first(where: { $0.value == path })?.key { return same }
+        guard taken.contains(name) else { return name }
+        var n = 2
+        while taken.contains("\(name) \(n)") { n += 1 }
+        return "\(name) \(n)"
+    }
+
+    /// False when the folder listed no media, and nothing changed.
+    private func importFolder(_ root: URL, key rootName: String) -> Bool {
+        // Look before touching anything: a folder that is unreadable, or still only in iCloud,
+        // lists no media and must leave its earlier import as it was.
+        let files = FileManager.default
+            .enumerator(at: root, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL } ?? []
+        guard files.contains(where: { Self.mediaExtensions.contains($0.pathExtension.lowercased()) })
+        else { return false }
+
+        // Every file under this root replaces a prior import of the same top folder — but a
         // re-import is not destructive: files matched by folder path + filename keep
         // their identity, so play counts, likes, and the id-keyed lyric/artwork caches survive.
+        // Streams moved into the tree have no file to come back from, so they stay.
         var previous: [String: LibraryItem] = [:]
         for item in items where item.folders.first == rootName {
             guard case .file = item.source else { continue }
@@ -1043,11 +1139,11 @@ final class LibraryStore {
             let name = resolveURL(item)?.lastPathComponent ?? item.id.uuidString
             previous[(item.folders + [name]).joined(separator: "/")] = item
         }
-        items.removeAll { $0.folders.first == rootName }
+        items.removeAll {
+            guard $0.folders.first == rootName, case .file = $0.source else { return false }
+            return true
+        }
 
-        let files = FileManager.default
-            .enumerator(at: root, includingPropertiesForKeys: nil)?
-            .compactMap { $0 as? URL } ?? []
         // Items with no file at their old path any more. Each is claimed at most once, and an
         // item whose file is still there is never offered, so no id lands on two tracks.
         let present = Set(files.map {
@@ -1068,6 +1164,7 @@ final class LibraryStore {
                 LyricsResolver.attach(lrcText: lrc, cacheKey: item.id.uuidString)
             }
         }
+        return true
     }
 
     /// Path components of `url` relative to `root` (includes the filename as the last element).
@@ -1098,9 +1195,17 @@ final class LibraryStore {
         // Sidecar tags beat everything — they're the on-disk source of truth. Beside the
         // file first, then the user-picked sidecar folder (Settings › Metadata Location).
         var sidecarData = try? Data(contentsOf: SidecarTags.url(besides: url))
-        if sidecarData == nil, let (base, release) = sidecarBase(for: url) {
-            sidecarData = try? Data(contentsOf:
-                base.appendingPathExtension("verse").appendingPathExtension("json"))
+        if sidecarData == nil, let (base, flat, release) = sidecarBase(for: url, folders: folders) {
+            let keyed = base.appendingPathExtension("verse").appendingPathExtension("json")
+            sidecarData = try? Data(contentsOf: keyed)
+            // A sidecar saved before the folder path was part of its name: copy it to its keyed
+            // spot. The flat file stays, another track of the same name may still need it.
+            if sidecarData == nil,
+               let old = try? Data(contentsOf: flat.appendingPathExtension("verse")
+                   .appendingPathExtension("json")) {
+                sidecarData = old
+                writeSidecar(old, to: keyed)
+            }
             release()
         }
         let tags = sidecarData.flatMap { try? JSONDecoder().decode(SidecarTags.self, from: $0) }
@@ -1256,11 +1361,13 @@ final class LibraryStore {
                                frozenFields: item.frozenFields.isEmpty
                                    ? nil : Array(item.frozenFields).sorted())
         // User-picked sidecar folder wins (Settings › Metadata Location).
-        if let media = resolveURL(item), let (base, release) = sidecarBase(for: media) {
+        if let media = resolveURL(item),
+           let (base, _, release) = sidecarBase(for: media, folders: diskFolders(of: media)) {
             defer { release() }
-            try? JSONEncoder().encode(tags).write(
-                to: base.appendingPathExtension("verse").appendingPathExtension("json"),
-                options: .atomic)
+            if let data = try? JSONEncoder().encode(tags) {
+                writeSidecar(data, to: base.appendingPathExtension("verse")
+                    .appendingPathExtension("json"))
+            }
             return
         }
         guard let (media, release) = sidecarScope(for: item) else { return }
@@ -1279,8 +1386,11 @@ final class LibraryStore {
             guard overwrite || !FileManager.default.fileExists(atPath: url.path) else { return }
             try? raw.write(to: url, atomically: true, encoding: .utf8)
         }
-        if let media = resolveURL(item), let (base, release) = sidecarBase(for: media) {
+        if let media = resolveURL(item),
+           let (base, _, release) = sidecarBase(for: media, folders: diskFolders(of: media)) {
             defer { release() }
+            try? FileManager.default.createDirectory(at: base.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
             write(base.appendingPathExtension("lrc"))
             return
         }
@@ -1379,10 +1489,9 @@ final class LibraryStore {
         guard let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
         else { return nil }
         if stale, url.startAccessingSecurityScopedResource() {
-            var fresh = item
+            // Only the bookmark is written, onto the live item: the caller's copy may be old.
             if let data = try? url.bookmarkData(options: .minimalBookmark) {
-                fresh.source = .file(bookmark: data)
-                update(fresh)
+                edit(item.id) { $0.source = .file(bookmark: data) }
             }
             url.stopAccessingSecurityScopedResource()
         }

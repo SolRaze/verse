@@ -37,10 +37,7 @@ final class PlaylistStore {
     }
 
     init() {
-        if let data = try? Data(contentsOf: file),
-           let saved = try? JSONDecoder().decode([RemotePlaylist].self, from: data) {
-            playlists = saved
-        }
+        playlists = StoreFile.load([RemotePlaylist].self, from: file) ?? []
     }
 
     private func save() {

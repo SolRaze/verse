@@ -78,6 +78,116 @@ final class SidecarTests: XCTestCase {
         XCTAssertFalse(item.isFrozen(.artwork))
     }
 
+    private func tempDir(_ name: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// A store file that does not decode is moved aside, not left to be overwritten.
+    func testUnreadableStoreFileIsSetAside() throws {
+        let dir = try tempDir("StoreFile")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("library.json")
+        try Data("{ not json".utf8).write(to: file)
+        XCTAssertNil(StoreFile.load([Verse.LibraryItem].self, from: file))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let left = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertTrue(left[0].hasPrefix("library.unreadable-"))
+        XCTAssertNotNil(StoreFile.setAsideMessage)
+    }
+
+    /// A re-import that lists no media (folder emptied, unreadable, still in iCloud) keeps the
+    /// earlier import.
+    func testReimportWithNoMediaKeepsItems() throws {
+        let root = try tempDir("EmptyReimport")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let song = root.appendingPathComponent("Nobody - Kept.mp3")
+        try Data("not really audio".utf8).write(to: song)
+        let store = LibraryStore()
+        let rootName = root.lastPathComponent
+        defer { store.removeFolder([rootName]); store.flush() }
+
+        store.add(pickedURLs: [root])
+        XCTAssertEqual(store.items.filter { $0.folders.first == rootName }.count, 1)
+        try FileManager.default.removeItem(at: song)
+        store.add(pickedURLs: [root])
+        XCTAssertEqual(store.items.filter { $0.folders.first == rootName }.count, 1)
+    }
+
+    /// Two different folders with one name both stay; picking either again keeps its own key.
+    func testSameNameFoldersBothStay() throws {
+        let parentA = try tempDir("SameNameA"), parentB = try tempDir("SameNameB")
+        defer { try? FileManager.default.removeItem(at: parentA)
+                try? FileManager.default.removeItem(at: parentB) }
+        let name = "Music-\(UUID().uuidString)"
+        let a = parentA.appendingPathComponent(name), b = parentB.appendingPathComponent(name)
+        for (dir, song) in [(a, "Nobody - A.mp3"), (b, "Nobody - B.mp3")] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("not really audio".utf8).write(to: dir.appendingPathComponent(song))
+        }
+        let store = LibraryStore()
+        defer { store.removeFolder([name]); store.removeFolder([name + " 2"]); store.flush() }
+
+        store.add(pickedURLs: [a])
+        store.add(pickedURLs: [b])
+        store.add(pickedURLs: [a])
+        XCTAssertEqual(store.items.first { $0.folders == [name] }?.title, "A")
+        XCTAssertEqual(store.items.first { $0.folders == [name + " 2"] }?.title, "B")
+        XCTAssertEqual(store.items.filter { $0.folders.first?.hasPrefix(name) == true }.count, 2)
+    }
+
+    /// A stream moved into an imported folder is still there after the folder is imported again.
+    func testStreamInFolderSurvivesReimport() throws {
+        let root = try tempDir("StreamReimport")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("not really audio".utf8).write(to: root.appendingPathComponent("Nobody - File.mp3"))
+        let store = LibraryStore()
+        let rootName = root.lastPathComponent
+        defer { store.removeFolder([rootName]); store.flush() }
+
+        store.add(pickedURLs: [root])
+        let url = URL(string: "https://www.youtube.com/watch?v=\(UUID().uuidString)")!
+        store.add(youtubeURL: url)
+        let stream = try XCTUnwrap(store.items.last)
+        store.move(stream, to: [rootName])
+        store.add(pickedURLs: [root])
+        XCTAssertEqual(store.items.first { $0.id == stream.id }?.folders, [rootName])
+    }
+
+    /// In a picked sidecar folder, two tracks with one file name keep separate sidecars, and a
+    /// sidecar saved under the file name alone is still read and copied to its folder path.
+    func testPickedSidecarFolderKeepsFolders() throws {
+        let fm = FileManager.default
+        let root = try tempDir("PickedSidecar"), sidecars = try tempDir("Sidecars")
+        defer { try? fm.removeItem(at: root); try? fm.removeItem(at: sidecars) }
+        for album in ["Album A", "Album B"] {
+            let dir = root.appendingPathComponent(album)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("not really audio".utf8).write(to: dir.appendingPathComponent("01 Intro.mp3"))
+        }
+        try Data(#"{"title":"Old Flat","artist":"Someone"}"#.utf8)
+            .write(to: sidecars.appendingPathComponent("01 Intro.verse.json"))
+        let store = LibraryStore()
+        let rootName = root.lastPathComponent
+        store.setCustomSidecarFolder(sidecars)
+        defer { store.setCustomSidecarFolder(nil); store.removeFolder([rootName]); store.flush() }
+
+        store.add(pickedURLs: [root])
+        let a = try XCTUnwrap(store.items.first { $0.folders == [rootName, "Album A"] })
+        XCTAssertEqual(a.title, "Old Flat")
+        let keyedA = sidecars.appendingPathComponent("\(rootName)/Album A/01 Intro.verse.json")
+        XCTAssertTrue(fm.fileExists(atPath: keyedA.path))
+
+        store.edit(a.id) { $0.title = "Only A" }
+        let b = try XCTUnwrap(store.items.first { $0.folders == [rootName, "Album B"] })
+        store.edit(b.id) { $0.title = "Only B" }
+        let tagsA = try JSONDecoder().decode(SidecarTags.self, from: Data(contentsOf: keyedA))
+        XCTAssertEqual(tagsA.title, "Only A")
+    }
+
     /// An old sidecar has no `frozenFields` key at all; it must still decode, with nothing frozen.
     func testSidecarWithoutFrozenFieldsDecodes() throws {
         let json = #"{"title":"T","artist":"A"}"#
