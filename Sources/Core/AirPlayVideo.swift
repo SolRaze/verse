@@ -69,6 +69,12 @@ final class AirPlayVideoPlayer {
         player.play()
     }
 
+    /// SponsorBlock segments that arrived after the video started.
+    func attach(skipSegments: [(start: TimeInterval, end: TimeInterval)], forURL url: URL) {
+        guard (player.currentItem?.asset as? AVURLAsset)?.url == url else { return }
+        self.skipSegments = skipSegments
+    }
+
     func stop() {
         observeEnd(of: nil)
         player.replaceCurrentItem(with: nil)

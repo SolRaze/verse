@@ -56,6 +56,17 @@ final class PlaybackTests: XCTestCase {
         player.stop()
     }
 
+    func testLateSkipSegmentsReachOnlyTheirTrack() {
+        let player = Player()
+        let a = URL(string: "https://example.com/a")!, b = URL(string: "https://example.com/b")!
+        player.load(.init(url: a, title: "A", artist: ""), lyrics: nil, autoplay: false)
+        player.attach(skipSegments: [(start: 5, end: 20)], forURL: b)
+        XCTAssertTrue(player.current?.skipSegments.isEmpty ?? false)
+        player.attach(skipSegments: [(start: 5, end: 20)], forURL: a)
+        XCTAssertEqual(player.current?.skipSegments.first?.end, 20)
+        player.stop()
+    }
+
     func testVideoEndReachesTheQueue() async {
         let video = AirPlayVideoPlayer()
         let ended = expectation(description: "end of video reported")

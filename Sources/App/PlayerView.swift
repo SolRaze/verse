@@ -383,17 +383,26 @@ private struct NowPlayingPane: View {
 /// slider and the two time labels, not the whole pane.
 private struct PlayerScrubber: View {
     let player: Player
+    /// Where a drag is, shown in place of the position. The seek happens once, on release.
+    @State private var dragged: TimeInterval?
+    @State private var dragging = false
 
     var body: some View {
+        let shown = dragged ?? player.position
         VStack(spacing: 4) {
-            Slider(value: Binding(get: { min(player.position, max(player.duration, 1)) },
-                                  set: { player.seek(to: $0) }),
-                   in: 0 ... max(player.duration, 1))
+            Slider(value: Binding(get: { min(shown, max(player.duration, 1)) },
+                                  set: { if dragging { dragged = $0 } else { player.seek(to: $0) } }),
+                   in: 0 ... max(player.duration, 1),
+                   onEditingChanged: { editing in
+                       dragging = editing
+                       if !editing, let t = dragged { player.seek(to: t) }
+                       if !editing { dragged = nil }
+                   })
                 .tint(.white)
                 .accessibilityLabel("Position")
-                .accessibilityValue(timeString(player.position))
+                .accessibilityValue(timeString(shown))
             HStack {
-                Text(timeString(player.position))
+                Text(timeString(shown))
                 Spacer()
                 Text(timeString(player.duration))
             }

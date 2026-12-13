@@ -101,9 +101,15 @@ enum LyricsResolver {
     /// negative cache, so size alone answers it — `cachedRaw` reads the whole `.lrc` to learn the
     /// same thing, and the fetch review asks this once per track from a view body.
     static func hasLyrics(for cacheKey: String) -> Bool {
-        let f = cacheDir.appendingPathComponent(cacheKey + ".lrc")
-        let size = (try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
-        return (size ?? 0) > 0
+        [cacheDir, keptDir].contains {
+            let f = $0.appendingPathComponent(cacheKey + ".lrc")
+            return ((try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > 0
+        }
+    }
+
+    /// Keys `hasLyrics` is true for, from one listing per folder instead of a stat per track.
+    static func keysWithLyrics() -> Set<String> {
+        nonEmptyStems(in: cacheDir, ext: "lrc").union(nonEmptyStems(in: keptDir, ext: "lrc"))
     }
 
     /// What kind of lyrics a track ended up with, for the Info page (#11). Reads the cache only —

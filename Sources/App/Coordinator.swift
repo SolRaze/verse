@@ -312,8 +312,9 @@ final class Coordinator {
     /// YouTube search at play time (the `verse-search:` URL below).
     func play(_ playlist: RemotePlaylist, at index: Int) {
         let video = playlist.kind == .youtubeChannel
+        let matcher = PlaylistMatcher.Index(library.items)
         replaceQueue(playlist.entries.map { entry in
-            if let local = PlaylistMatcher.match(entry, in: library.items) { return local }
+            if let local = matcher.match(entry) { return local }
             let url = entry.watchURL
                 ?? URL(string: "verse-search:?q=\(q(entry.artist + " " + entry.title))")!
             return LibraryItem(title: entry.title, artist: entry.artist,
@@ -438,8 +439,9 @@ final class Coordinator {
                     upgradePlaceholderTitle(item, from: ex)
                     engine = .airplay
                     player.stop()
-                    airPlayer.skipSegments = ex.skipSegments
+                    airPlayer.skipSegments = []
                     airPlayer.load(url: ex.streamURL)
+                    loadSkipSegments(videoID: ex.videoID, for: ex.streamURL)
                 } else {
                     // Music: audio-only stream through VLC = lyrics + CarPlay + Live Activity.
                     let ex = try await YouTubeSource.extract(watchURL: watchURL, audioOnly: true)
@@ -447,9 +449,9 @@ final class Coordinator {
                     engine = .vlc
                     airPlayer.stop()
                     player.load(
-                        Player.Item(url: ex.streamURL, title: item.title, artist: item.artist,
-                                    skipSegments: ex.skipSegments),
+                        Player.Item(url: ex.streamURL, title: item.title, artist: item.artist),
                         lyrics: nil)
+                    loadSkipSegments(videoID: ex.videoID, for: ex.streamURL)
                     resolveExtras(for: item, mediaURL: nil, playbackURL: ex.streamURL,
                                   title: cleanedTitle(item.title))
                 }
@@ -483,6 +485,17 @@ final class Coordinator {
         } catch {
             guard !Task.isCancelled else { return }
             lastError = error.localizedDescription
+        }
+    }
+
+    /// SponsorBlock is asked once the sound has started, and only with its setting on. The
+    /// segments go to the stream if it is still the one playing.
+    private func loadSkipSegments(videoID: String, for streamURL: URL) {
+        guard UserDefaults.standard.bool(forKey: Pref.sponsorBlock) else { return }
+        Task {
+            let segments = await YouTubeSource.skipSegments(videoID: videoID)
+            player.attach(skipSegments: segments, forURL: streamURL)
+            airPlayer.attach(skipSegments: segments, forURL: streamURL)
         }
     }
 

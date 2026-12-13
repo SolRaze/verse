@@ -22,7 +22,7 @@ final class DominantColorTests: XCTestCase {
 @MainActor
 final class SidecarTests: XCTestCase {
 
-    func testSidecarReadAndReimportKeepsIdentity() throws {
+    func testSidecarReadAndReimportKeepsIdentity() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory
             .appendingPathComponent("SidecarTest-\(UUID().uuidString)", isDirectory: true)
@@ -36,7 +36,7 @@ final class SidecarTests: XCTestCase {
         let rootName = root.lastPathComponent
         defer { store.removeFolder([rootName]); store.flush() }   // keep the test-host library clean
 
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         let first = try XCTUnwrap(store.items.first { $0.folders == [rootName] })
         XCTAssertEqual(first.title, "Real Title")     // sidecar beat the filename parse
         XCTAssertEqual(first.artist, "Real Artist")
@@ -48,7 +48,7 @@ final class SidecarTests: XCTestCase {
         store.edit(first.id) { $0.liked.toggle() }    // `first` is stale here, like a queue copy
         XCTAssertEqual(store.items.first { $0.id == first.id }?.liked, false)
         XCTAssertEqual(store.items.first { $0.id == first.id }?.playCount, 6)
-        store.add(pickedURLs: [root])                 // re-import the same tree
+        await store.add(pickedURLs: [root])                 // re-import the same tree
         let again = try XCTUnwrap(store.items.first { $0.folders == [rootName] })
         XCTAssertEqual(again.id, first.id)            // identity survived
         XCTAssertEqual(again.playCount, 6)            // in-app history beats the sidecar's
@@ -56,7 +56,7 @@ final class SidecarTests: XCTestCase {
 
     /// #6c: a hand-edited field is frozen against auto-fetch, and the freeze rides the sidecar —
     /// if it didn't, a re-import would forget it and the next online pass would undo the edit.
-    func testFrozenFieldsSurviveTheSidecar() throws {
+    func testFrozenFieldsSurviveTheSidecar() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory
             .appendingPathComponent("FreezeTest-\(UUID().uuidString)", isDirectory: true)
@@ -70,7 +70,7 @@ final class SidecarTests: XCTestCase {
         let rootName = root.lastPathComponent
         defer { store.removeFolder([rootName]); store.flush() }
 
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         let item = try XCTUnwrap(store.items.first { $0.folders == [rootName] })
         XCTAssertTrue(item.isFrozen(.title))
         XCTAssertTrue(item.isFrozen(.album))
@@ -101,7 +101,7 @@ final class SidecarTests: XCTestCase {
 
     /// A re-import that lists no media (folder emptied, unreadable, still in iCloud) keeps the
     /// earlier import.
-    func testReimportWithNoMediaKeepsItems() throws {
+    func testReimportWithNoMediaKeepsItems() async throws {
         let root = try tempDir("EmptyReimport")
         defer { try? FileManager.default.removeItem(at: root) }
         let song = root.appendingPathComponent("Nobody - Kept.mp3")
@@ -110,15 +110,15 @@ final class SidecarTests: XCTestCase {
         let rootName = root.lastPathComponent
         defer { store.removeFolder([rootName]); store.flush() }
 
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         XCTAssertEqual(store.items.filter { $0.folders.first == rootName }.count, 1)
         try FileManager.default.removeItem(at: song)
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         XCTAssertEqual(store.items.filter { $0.folders.first == rootName }.count, 1)
     }
 
     /// Two different folders with one name both stay; picking either again keeps its own key.
-    func testSameNameFoldersBothStay() throws {
+    func testSameNameFoldersBothStay() async throws {
         let parentA = try tempDir("SameNameA"), parentB = try tempDir("SameNameB")
         defer { try? FileManager.default.removeItem(at: parentA)
                 try? FileManager.default.removeItem(at: parentB) }
@@ -131,16 +131,38 @@ final class SidecarTests: XCTestCase {
         let store = LibraryStore()
         defer { store.removeFolder([name]); store.removeFolder([name + " 2"]); store.flush() }
 
-        store.add(pickedURLs: [a])
-        store.add(pickedURLs: [b])
-        store.add(pickedURLs: [a])
+        await store.add(pickedURLs: [a])
+        await store.add(pickedURLs: [b])
+        await store.add(pickedURLs: [a])
         XCTAssertEqual(store.items.first { $0.folders == [name] }?.title, "A")
         XCTAssertEqual(store.items.first { $0.folders == [name + " 2"] }?.title, "B")
         XCTAssertEqual(store.items.filter { $0.folders.first?.hasPrefix(name) == true }.count, 2)
     }
 
+    /// Two same-name folders picked at once still get separate keys: the scan runs off the main
+    /// actor, and the second import waits for the first.
+    func testPicksAtOnceGetSeparateKeys() async throws {
+        let parentA = try tempDir("AtOnceA"), parentB = try tempDir("AtOnceB")
+        defer { try? FileManager.default.removeItem(at: parentA)
+                try? FileManager.default.removeItem(at: parentB) }
+        let name = "Music-\(UUID().uuidString)"
+        let a = parentA.appendingPathComponent(name), b = parentB.appendingPathComponent(name)
+        for (dir, song) in [(a, "Nobody - A.mp3"), (b, "Nobody - B.mp3")] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("not really audio".utf8).write(to: dir.appendingPathComponent(song))
+        }
+        let store = LibraryStore()
+        defer { store.removeFolder([name]); store.removeFolder([name + " 2"]); store.flush() }
+
+        async let first: Void = store.add(pickedURLs: [a])
+        async let second: Void = store.add(pickedURLs: [b])
+        _ = await (first, second)
+        let keys = Set(store.items.compactMap { $0.folders.first }.filter { $0.hasPrefix(name) })
+        XCTAssertEqual(keys, [name, name + " 2"])
+    }
+
     /// A stream moved into an imported folder is still there after the folder is imported again.
-    func testStreamInFolderSurvivesReimport() throws {
+    func testStreamInFolderSurvivesReimport() async throws {
         let root = try tempDir("StreamReimport")
         defer { try? FileManager.default.removeItem(at: root) }
         try Data("not really audio".utf8).write(to: root.appendingPathComponent("Nobody - File.mp3"))
@@ -148,18 +170,18 @@ final class SidecarTests: XCTestCase {
         let rootName = root.lastPathComponent
         defer { store.removeFolder([rootName]); store.flush() }
 
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         let url = URL(string: "https://www.youtube.com/watch?v=\(UUID().uuidString)")!
         store.add(youtubeURL: url)
         let stream = try XCTUnwrap(store.items.last)
         store.move(stream, to: [rootName])
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         XCTAssertEqual(store.items.first { $0.id == stream.id }?.folders, [rootName])
     }
 
     /// In a picked sidecar folder, two tracks with one file name keep separate sidecars, and a
     /// sidecar saved under the file name alone is still read and copied to its folder path.
-    func testPickedSidecarFolderKeepsFolders() throws {
+    func testPickedSidecarFolderKeepsFolders() async throws {
         let fm = FileManager.default
         let root = try tempDir("PickedSidecar"), sidecars = try tempDir("Sidecars")
         defer { try? fm.removeItem(at: root); try? fm.removeItem(at: sidecars) }
@@ -175,7 +197,7 @@ final class SidecarTests: XCTestCase {
         store.setCustomSidecarFolder(sidecars)
         defer { store.setCustomSidecarFolder(nil); store.removeFolder([rootName]); store.flush() }
 
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         let a = try XCTUnwrap(store.items.first { $0.folders == [rootName, "Album A"] })
         XCTAssertEqual(a.title, "Old Flat")
         let keyedA = sidecars.appendingPathComponent("\(rootName)/Album A/01 Intro.verse.json")
@@ -189,7 +211,7 @@ final class SidecarTests: XCTestCase {
     }
 
     /// A track number set in the app reaches the sidecar beside the file.
-    func testTrackNumberReachesTheSidecar() throws {
+    func testTrackNumberReachesTheSidecar() async throws {
         let root = try tempDir("NumberSidecar")
         defer { try? FileManager.default.removeItem(at: root) }
         try Data("not really audio".utf8).write(to: root.appendingPathComponent("Nobody - Numbered.mp3"))
@@ -197,7 +219,7 @@ final class SidecarTests: XCTestCase {
         let rootName = root.lastPathComponent
         defer { store.removeFolder([rootName]); store.flush() }
 
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         let item = try XCTUnwrap(store.items.first { $0.folders == [rootName] })
         store.edit(item.id) { $0.trackNumber = 7 }
         let tags = try JSONDecoder().decode(SidecarTags.self, from: Data(contentsOf:

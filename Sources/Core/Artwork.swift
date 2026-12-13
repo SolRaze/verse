@@ -26,9 +26,17 @@ enum Artwork {
     /// Clear Caches does not touch. Read before the cached copy, which may since hold the
     /// file's own embedded art again.
     private static func kept(for key: String) -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("picked-artwork", isDirectory: true)
-            .appendingPathComponent(key + ".jpg")
+        keptDir.appendingPathComponent(key + ".jpg")
+    }
+
+    private static let keptDir = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("picked-artwork", isDirectory: true)
+
+    /// Keys `hasArt` is true for on disk, from one listing per folder: a whole-library count
+    /// asks this once instead of a stat per track.
+    static func keysWithArt() -> Set<String> {
+        nonEmptyStems(in: dir, ext: "jpg").union(nonEmptyStems(in: keptDir, ext: "jpg"))
     }
 
     /// 180px covers the biggest row that asks for one (44pt at 3×) with headroom to spare.
@@ -154,4 +162,17 @@ enum Artwork {
         }
         try? FileManager.default.removeItem(at: kept(for: key))
     }
+}
+
+/// Names (without extension) of the non-empty `ext` files in `dir`. A zero-byte file is a
+/// cached miss, so it is left out.
+func nonEmptyStems(in dir: URL, ext: String) -> Set<String> {
+    let files = (try? FileManager.default.contentsOfDirectory(
+        at: dir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+    return Set(files.compactMap { url in
+        guard url.pathExtension == ext,
+              ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > 0
+        else { return nil }
+        return url.deletingPathExtension().lastPathComponent
+    })
 }

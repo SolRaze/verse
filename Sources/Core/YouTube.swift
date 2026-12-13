@@ -8,7 +8,7 @@ enum YouTubeSource {
         var streamURL: URL
         var title: String
         var author: String
-        var skipSegments: [(start: TimeInterval, end: TimeInterval)]
+        var videoID: String
     }
 
     enum ExtractionError: LocalizedError {
@@ -30,13 +30,18 @@ enum YouTubeSource {
         }
         guard let stream else { throw ExtractionError.noStream }
 
+        // Read from the video info `streams` already fetched, so no second request.
         let meta = try? await yt.metadata
-        let segments = (try? await sponsorBlockSegments(videoID: yt.videoID)) ?? []
 
         return Extracted(streamURL: stream.url,
                          title: meta?.title ?? "YouTube",
                          author: "YouTube",  // YouTubeKit metadata has no channel field
-                         skipSegments: segments)
+                         videoID: yt.videoID)
+    }
+
+    /// SponsorBlock segments, asked for once the sound has started. Empty when the lookup fails.
+    static func skipSegments(videoID: String) async -> [(start: TimeInterval, end: TimeInterval)] {
+        (try? await sponsorBlockSegments(videoID: videoID)) ?? []
     }
 
     /// https://wiki.sponsor.ajay.app/w/API_Docs — no key needed.

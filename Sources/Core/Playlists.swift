@@ -76,16 +76,27 @@ enum PlaylistMatcher {
         s.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    /// The library item this entry is "already downloaded" as, if any.
-    static func match(_ entry: RemotePlaylist.Entry, in items: [LibraryItem]) -> LibraryItem? {
-        let want = normalized(entry.title)
-        guard want.count >= 4 else { return nil }
-        return items.first { item in
-            guard case .file = item.source else { return false }
-            let have = normalized(item.artist.isEmpty ? item.title : item.artist + item.title)
-            let haveTitle = normalized(item.title)
-            return want.contains(haveTitle) && haveTitle.count >= 4
-                || have.contains(want) || want.contains(have)
+    /// The library's local files, normalised once, for matching a whole playlist.
+    struct Index {
+        private let files: [(item: LibraryItem, have: String, haveTitle: String)]
+
+        init(_ items: [LibraryItem]) {
+            files = items.compactMap { item in
+                guard case .file = item.source else { return nil }
+                return (item,
+                        normalized(item.artist.isEmpty ? item.title : item.artist + item.title),
+                        normalized(item.title))
+            }
+        }
+
+        /// The library item this entry is "already downloaded" as, if any.
+        func match(_ entry: RemotePlaylist.Entry) -> LibraryItem? {
+            let want = normalized(entry.title)
+            guard want.count >= 4 else { return nil }
+            return files.first { f in
+                want.contains(f.haveTitle) && f.haveTitle.count >= 4
+                    || f.have.contains(want) || want.contains(f.have)
+            }?.item
         }
     }
 }

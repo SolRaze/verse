@@ -469,7 +469,7 @@ struct LocationsView: View {
                       allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
             switch importKind {
-            case .folder: library.add(pickedURLs: urls)
+            case .folder: Task { await library.add(pickedURLs: urls) }
             case .files: library.add(pickedFiles: urls)
             }
         }
@@ -711,13 +711,14 @@ struct FetchReviewView: View {
         library.items.filter { if case .file = $0.source { true } else { false } }
     }
 
-    /// Every track's state, computed once per render. `reviewState` stats the artwork and lyrics
-    /// caches, and this screen asks for it from a sort comparator, a per-state filter, the sheet's
-    /// count and every row — so it has to be a lookup by the time any of those run.
+    /// Every track's state, computed once per render from one listing of the artwork and
+    /// lyrics caches. This screen asks for it from a sort comparator, a per-state filter, the
+    /// sheet's count and every row — so it has to be a lookup by the time any of those run.
     private var states: [UUID: FetchState] {
-        let excluded = LibraryStore.excludedFolders()
-        return Dictionary(uniqueKeysWithValues:
-            tracks.map { ($0.id, library.reviewState(for: $0, excluded: excluded)) })
+        let excluded = LibraryStore.excludedFolders(), caches = LibraryStore.CacheIndex()
+        return Dictionary(uniqueKeysWithValues: tracks.map {
+            ($0.id, library.reviewState(for: $0, excluded: excluded, caches: caches))
+        })
     }
 
     private func sorted(_ list: [LibraryItem], _ states: [UUID: FetchState]) -> [LibraryItem] {

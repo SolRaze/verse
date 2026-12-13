@@ -115,7 +115,7 @@ final class DeviceVerifyTests: XCTestCase {
     // MARK: Folder import preserves the tree
 
     @MainActor
-    func testFolderImportBuildsTree() throws {
+    func testFolderImportBuildsTree() async throws {
         // Music/Rock/Album/a.mp3, Music/Rock/b.mp3, Music/c.mp3
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Music-\(UUID().uuidString)")
@@ -129,7 +129,7 @@ final class DeviceVerifyTests: XCTestCase {
 
         let store = LibraryStore()
         let rootName = root.lastPathComponent
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
 
         XCTAssertEqual(store.descendants(of: [rootName]).count, 3, "all three files imported")
 
@@ -151,7 +151,7 @@ final class DeviceVerifyTests: XCTestCase {
     // MARK: Folder create + move management
 
     @MainActor
-    func testCreateFolderAndMoveItem() throws {
+    func testCreateFolderAndMoveItem() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Mv-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -159,7 +159,7 @@ final class DeviceVerifyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = LibraryStore()
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         let rootName = root.lastPathComponent
         // Unique name — LibraryStore persists to shared Documents, so a fixed name would
         // accumulate across runs.
@@ -199,7 +199,7 @@ final class DeviceVerifyTests: XCTestCase {
     // MARK: Play counts -> Home's shelves
 
     @MainActor
-    func testPlayCountsRankHomeShelves() throws {
+    func testPlayCountsRankHomeShelves() async throws {
         // Two albums under one root: A/ (a1, a2), B/ (b1).
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Play-\(UUID().uuidString)")
@@ -214,7 +214,7 @@ final class DeviceVerifyTests: XCTestCase {
 
         let store = LibraryStore()
         let rootName = root.lastPathComponent
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         defer { store.removeFolder([rootName]); store.flush() }
 
         // Scoped to this test's own items — the store persists to shared Documents, so anything
@@ -291,7 +291,7 @@ final class DeviceVerifyTests: XCTestCase {
     // MARK: File-manager ops — rename, move folder, batch, sort
 
     @MainActor
-    func testFolderRenameMoveBatchSort() throws {
+    func testFolderRenameMoveBatchSort() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Fm-\(UUID().uuidString)")
         let sub = root.appendingPathComponent("A")
@@ -302,7 +302,7 @@ final class DeviceVerifyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = LibraryStore()
-        store.add(pickedURLs: [root])
+        await store.add(pickedURLs: [root])
         let rootName = root.lastPathComponent
         defer { store.removeFolder([rootName]); store.flush() }
 

@@ -151,7 +151,7 @@ struct LibraryView: View {
                           allowsMultipleSelection: true) { result in
                 guard case .success(let urls) = result else { return }
                 switch importKind {
-                case .folder: library.add(pickedURLs: urls)
+                case .folder: Task { await library.add(pickedURLs: urls) }
                 case .files: library.add(pickedFiles: urls)
                 }
             }
@@ -640,6 +640,7 @@ struct PlaylistDetailView: View {
     }
 
     var body: some View {
+        let matcher = PlaylistMatcher.Index(library.items)
         List {
             ForEach(Array(current.entries.enumerated()), id: \.offset) { i, entry in
                 Button {
@@ -656,7 +657,7 @@ struct PlaylistDetailView: View {
                             }
                         }
                         Spacer()
-                        if PlaylistMatcher.match(entry, in: library.items) != nil {
+                        if matcher.match(entry) != nil {
                             Image(systemName: "arrow.down.circle.fill")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
