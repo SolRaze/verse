@@ -4,14 +4,17 @@ import SwiftUI
 struct VerseApp: App {
     // All three are @Observable, so all three are @State.
     @State private var library: LibraryStore
-    @State private var playlists = PlaylistStore()
+    @State private var playlists: PlaylistStore
     @State private var coordinator: Coordinator
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         Pref.registerDefaults()
         let lib = LibraryStore()
+        // Built here, before the coordinator: it reports the files the stores had to set aside.
+        let lists = PlaylistStore()
         _library = State(wrappedValue: lib)
+        _playlists = State(wrappedValue: lists)
         _coordinator = State(wrappedValue: Coordinator(library: lib))
     }
 

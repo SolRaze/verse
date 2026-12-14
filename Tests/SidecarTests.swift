@@ -179,6 +179,35 @@ final class SidecarTests: XCTestCase {
         XCTAssertEqual(store.items.first { $0.id == stream.id }?.folders, [rootName])
     }
 
+    /// A file picked on its own and moved into an imported folder in the app stays, with its
+    /// history, when the folder is imported again.
+    func testLooseFileInFolderSurvivesReimport() async throws {
+        let root = try tempDir("LooseReimport"), elsewhere = try tempDir("Elsewhere")
+        defer { try? FileManager.default.removeItem(at: root)
+                try? FileManager.default.removeItem(at: elsewhere) }
+        try Data("not really audio".utf8).write(to: root.appendingPathComponent("Nobody - In.mp3"))
+        let name = "Loose \(UUID().uuidString)"
+        let file = elsewhere.appendingPathComponent(name + ".mp3")
+        try Data("not really audio".utf8).write(to: file)
+        let store = LibraryStore()
+        let rootName = root.lastPathComponent
+        defer { store.removeFolder([rootName]); store.flush() }
+
+        await store.add(pickedURLs: [root])
+        store.add(pickedFiles: [file])
+        let loose = try XCTUnwrap(store.items.first { $0.title == name })
+        store.edit(loose.id) { $0.playCount = 3 }
+        store.move(loose, to: [rootName])
+        await store.add(pickedURLs: [root])
+        XCTAssertEqual(store.items.first { $0.id == loose.id }?.playCount, 3)
+        XCTAssertEqual(store.items.filter { $0.folders == [rootName] }.count, 2)
+        // Saved before `importFolders` existed: where the file is decides.
+        store.edit(loose.id) { $0.importFolders = nil }
+        await store.add(pickedURLs: [root])
+        XCTAssertNotNil(store.items.first { $0.id == loose.id })
+        XCTAssertEqual(store.items.filter { $0.folders == [rootName] }.count, 2)
+    }
+
     /// In a picked sidecar folder, two tracks with one file name keep separate sidecars, and a
     /// sidecar saved under the file name alone is still read and copied to its folder path.
     func testPickedSidecarFolderKeepsFolders() async throws {

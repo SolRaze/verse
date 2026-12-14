@@ -178,14 +178,14 @@ final class Player: NSObject {
         snapshot()
     }
 
-    /// Late attach for lyrics/artwork that resolved after playback started (issue #4: sound
-    /// first, network after). No-op if the track changed while resolving.
     /// SponsorBlock segments that arrived after the track started.
     func attach(skipSegments: [(start: TimeInterval, end: TimeInterval)], forURL url: URL) {
         guard current?.url == url else { return }
         current?.skipSegments = skipSegments
     }
 
+    /// Late attach for lyrics/artwork that resolved after playback started (issue #4: sound
+    /// first, network after). No-op if the track changed while resolving.
     func attach(lyrics: Lyrics?, artwork: UIImage?, forURL url: URL) {
         guard current?.url == url else { return }
         if let lyrics { self.lyrics = lyrics }

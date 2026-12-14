@@ -1289,19 +1289,26 @@ final class LibraryStore {
         // Every file under this root replaces a prior import of the same top folder — but a
         // re-import is not destructive: files matched by folder path + filename keep
         // their identity, so play counts, likes, and the id-keyed lyric/artwork caches survive.
-        // Streams moved into the tree have no file to come back from, so they stay.
+        // Streams, and files from elsewhere that were moved into the tree in the app, are not in
+        // the scan and would not come back, so they stay.
         // Read after the scan: the library may have changed while it ran.
+        let rootPath = root.resolvingSymlinksInPath().path + "/"
         var previous: [String: LibraryItem] = [:]
+        var replaced: Set<UUID> = []
         for item in items where item.folders.first == rootName {
             guard case .file = item.source else { continue }
+            let url = resolveURL(item)
+            // Without `importFolders` the file's own place decides. One that does not resolve
+            // counts as the root's, for `movedMatch`.
+            let fromRoot = item.importFolders.map { $0.first == rootName }
+                ?? url.map { $0.resolvingSymlinksInPath().path.hasPrefix(rootPath) } ?? true
+            guard fromRoot else { continue }
+            replaced.insert(item.id)
             // A moved file's bookmark may not resolve. The id keeps it here for `movedMatch`.
-            let name = resolveURL(item)?.lastPathComponent ?? item.id.uuidString
+            let name = url?.lastPathComponent ?? item.id.uuidString
             previous[(item.folders + [name]).joined(separator: "/")] = item
         }
-        items.removeAll {
-            guard $0.folders.first == rootName, case .file = $0.source else { return false }
-            return true
-        }
+        items.removeAll { replaced.contains($0.id) }
 
         // Items with no file at their old path any more. Each is claimed at most once, and an
         // item whose file is still there is never offered, so no id lands on two tracks.
